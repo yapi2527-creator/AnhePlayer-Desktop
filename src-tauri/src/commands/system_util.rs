@@ -79,6 +79,79 @@ pub fn toggle_visible(window: WebviewWindow) {
     }
 }
 
+/// 让 WebView2 枚举完整的音频输出设备列表。
+///
+/// Chromium 只有在页面已获得麦克风权限时才会通过 enumerateDevices 暴露非默认
+/// audiooutput。这里为应用自身页面预置该权限（不会打开麦克风，也不采集音频），
+/// 设置页无需用户点击授权即可直接列出全部输出设备供 setSinkId 切换。
+#[tauri::command]
+pub async fn grant_audio_output_permission(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("音频输出权限仅允许主窗口调用".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        };
+        use webview2_com::SetPermissionStateCompletedHandler;
+        use windows_core::{Interface, HSTRING};
+
+        let origin = window.url().map_err(|error| error.to_string())?.to_string();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(Some(sender)));
+        let pending_for_webview = pending.clone();
+        window
+            .with_webview(move |webview| unsafe {
+                let pending_for_handler = pending_for_webview.clone();
+                let handler = SetPermissionStateCompletedHandler::create(Box::new(move |status| {
+                    if let Some(sender) = pending_for_handler
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take()
+                    {
+                        let _ = sender.send(status.map_err(|error| error.to_string()));
+                    }
+                    Ok(())
+                }));
+                let result = (|| -> windows_core::Result<()> {
+                    let profile = webview
+                        .controller()
+                        .CoreWebView2()?
+                        .cast::<ICoreWebView2_13>()?
+                        .Profile()?
+                        .cast::<ICoreWebView2Profile4>()?;
+                    let origin = HSTRING::from(origin.as_str());
+                    profile.SetPermissionState(
+                        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                        &origin,
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                        &handler,
+                    )
+                })();
+                if let Err(error) = result {
+                    if let Some(sender) = pending_for_webview
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take()
+                    {
+                        let _ = sender.send(Err(error.to_string()));
+                    }
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), receiver)
+            .await
+            .map_err(|_| "设置音频输出权限超时".to_string())?
+            .map_err(|_| "设置音频输出权限未完成".to_string())?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub fn enter_minimode(app: AppHandle) {
     if let Some(main) = app.get_webview_window("main") {

@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getPlatformLabel } from '@common/platformLabel';
 import { Download, Library, Search } from 'lucide-react';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
@@ -94,7 +95,11 @@ export default function CoverManageModal({
     const searchIdRef = useRef(0);
 
     const tabItems = useMemo(
-        () => plugins.map((p) => ({ key: p.hash, label: p.platform })),
+        () =>
+            plugins.map((p) => ({
+                key: p.hash,
+                label: getPlatformLabel(p.lxSourceKey || p.platform),
+            })),
         [plugins],
     );
 

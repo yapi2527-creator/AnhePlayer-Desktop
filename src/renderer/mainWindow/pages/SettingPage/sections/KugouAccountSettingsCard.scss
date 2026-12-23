@@ -1,0 +1,21 @@
+.c-kugou-settings {
+    &__actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    &__login {
+        display: flex;
+        justify-content: center;
+        padding: 12px 0 18px;
+        border-bottom: 1px solid var(--color-border-subtle);
+    }
+
+    &__note {
+        margin: 12px 0 0;
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--color-text-secondary);
+    }
+}

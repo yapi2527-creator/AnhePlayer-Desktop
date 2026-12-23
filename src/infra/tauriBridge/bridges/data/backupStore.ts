@@ -6,11 +6,44 @@
  * - 进度与同步状态事件：本地监听器广播
  */
 import { WEBDAV_BACKUP_PATH, WEBDAV_SYNC_META_STORAGE_KEY } from '@infra/backup/common/constant';
+import {
+    COMPANION_MAX_LX_SOURCE_ITEMS,
+    COMPANION_MAX_ONLINE_PLAYLIST_ITEMS,
+    COMPANION_MAX_RADIO_ITEMS,
+    COMPANION_SYNC_PATH,
+    emptyCompanionDocument,
+    encodeCompanionDocument,
+    fingerprintRecord,
+    itemsFromEntries,
+    mergeEntries,
+    parseCompanionDocument,
+    parseLxItems,
+    parseOnlinePlaylistItems,
+    parseRadioItems,
+    sectionItems,
+    withSections,
+    type CompanionDocument,
+    type CompanionSection,
+    type IParsedSection,
+    type ISyncEntry,
+} from '@infra/backup/common/companionSync';
+import {
+    applyLxEntries,
+    applyOnlinePlaylistEntries,
+    applyRadioEntries,
+    readLocalLxSection,
+    readLocalOnlinePlaylistSection,
+    readLocalRadioSection,
+    subscribeOnlinePlaylistChange,
+} from '@infra/backup/renderer/companionData';
 import { parseBackupData, type IParsedBackup } from '@infra/backup/common/restoreValidation';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
+import { subscribeRadioFavoriteChange } from '@infra/radio/favorites';
+import { CONTEXT_BRIDGE_KEY as PLUGIN_BRIDGE_KEY } from '@infra/pluginManager/common/constant';
 import { DEFAULT_FAVORITE_SHEET_ID } from '@infra/musicSheet/common/constant';
 import { withoutRadioInBackup } from '@infra/musicSheet/common/backupSheets';
 import { compositeKey } from '@common/mediaKey';
+import { isDomesticRadioId } from '@common/radioBrowser';
 import type {
     IBackupData,
     IBackupProgress,
@@ -37,6 +70,19 @@ interface IStoredSyncMeta {
     lastSyncHash: string | null;
     lastSyncAt: number | null;
     lastDirection?: WebDavSyncDirection;
+    /** 扩展同步分区上次成功交换时的 条目键 -> 指纹，不含脚本正文。 */
+    sectionBases?: Record<string, Record<string, string>>;
+}
+
+type CompanionSectionKey = CompanionSection;
+
+interface ICompanionOutcome {
+    direction: WebDavSyncDirection;
+    bases: Record<string, Record<string, string>>;
+    radioCount: number;
+    onlinePlaylistsCount: number;
+    lxSourcesCount: number;
+    conflictsCount: number;
 }
 
 /** 双路 FNV-1a 哈希（用于检测歌单内容及 WebDAV 服务器配置变更） */
@@ -133,6 +179,32 @@ function mergeBackupSheets(
     return merged;
 }
 
+function equalFingerprints(first: ISyncEntry[], second: ISyncEntry[]): boolean {
+    for (const [key, fingerprint] of first.map(
+        (entry) => [entry.key, entry.fingerprint] as const,
+    )) {
+        if (!second.some((entry) => entry.key === key && entry.fingerprint === fingerprint))
+            return false;
+    }
+    for (const [key, fingerprint] of second.map(
+        (entry) => [entry.key, entry.fingerprint] as const,
+    )) {
+        if (!first.some((entry) => entry.key === key && entry.fingerprint === fingerprint))
+            return false;
+    }
+    return true;
+}
+
+function mergeSyncDirections(
+    first: WebDavSyncDirection,
+    second: WebDavSyncDirection,
+): WebDavSyncDirection {
+    if (first === 'noop') return second;
+    if (second === 'noop') return first;
+    if (first === second) return first;
+    return 'merge';
+}
+
 function readSyncMeta(): IStoredSyncMeta | null {
     try {
         const raw = localStorage.getItem(WEBDAV_SYNC_META_STORAGE_KEY);
@@ -202,10 +274,34 @@ class BackupStore {
                 this.config = { ...this.config, ...patch };
                 if (patch['backup.webdav.autoSync'] === false) {
                     this.clearDebounceTimer();
+                } else if (patch['backup.webdav.autoSync']) {
+                    this.scheduleAutoSyncIfReady(AUTO_SYNC_DEBOUNCE_MS);
+                }
+                if (
+                    patch['backup.webdav.syncSongs'] !== undefined ||
+                    patch['backup.webdav.syncRadio'] !== undefined ||
+                    patch['backup.webdav.syncOnlinePlaylists'] !== undefined ||
+                    patch['backup.webdav.syncLxSources'] !== undefined
+                ) {
+                    this.scheduleAutoSyncIfReady(300);
                 }
             });
 
             musicSheetStore.onUserSheetsMutated(() => {
+                this.handleLocalSheetsMutated();
+            });
+            subscribeRadioFavoriteChange(() => {
+                this.handleLocalSheetsMutated();
+            });
+            try {
+                await subscribeOnlinePlaylistChange(() => {
+                    this.handleLocalSheetsMutated();
+                });
+            } catch (e) {
+                console.error('[backup] online playlist listener error:', e);
+            }
+            const pluginBridge = (window as any)[PLUGIN_BRIDGE_KEY];
+            pluginBridge?.onPluginListChanged?.(() => {
                 this.handleLocalSheetsMutated();
             });
 
@@ -300,24 +396,45 @@ class BackupStore {
             if (!creds) {
                 return { success: false, error: 'webdav_data_not_complete' };
             }
+            const songsEnabled = this.syncSongsEnabled();
+            const sections = this.enabledCompanionSections();
+            if (!songsEnabled && !sections.length)
+                return { success: false, error: '请至少开启一项同步内容' };
+            const serverKey = this.computeServerKey(creds.url, creds.username);
+            const prevMeta = readSyncMeta();
+            const sameMeta = prevMeta?.serverKey === serverKey ? prevMeta : null;
 
-            const data = await this.buildBackupData();
-            await this.putBackupData(creds, data);
+            let sheetsCount = 0;
+            let songsCount = 0;
+            let syncedHash = sameMeta?.lastSyncHash ?? null;
+            if (songsEnabled) {
+                const data = await this.buildBackupData();
+                await this.putBackupData(creds, data);
+                syncedHash = computeSheetsHash(data.musicSheets);
+                sheetsCount = data.musicSheets.length;
+                songsCount = data.musicSheets.reduce((sum, s) => sum + s.musicList.length, 0);
+            }
+            const companion = await this.backupCompanion(creds, sections);
 
             const now = Date.now();
             writeSyncMeta({
-                serverKey: this.computeServerKey(creds.url, creds.username),
-                lastSyncHash: computeSheetsHash(data.musicSheets),
+                serverKey,
+                lastSyncHash: syncedHash,
                 lastSyncAt: now,
                 lastDirection: 'push',
+                // 并集上传未应用到本机，不能推进用于判断删除的分区基线。
+                sectionBases: sameMeta?.sectionBases ?? {},
             });
             this.updateSyncStatus({ phase: 'success', lastSyncAt: now, lastDirection: 'push' });
 
-            const songsCount = data.musicSheets.reduce((sum, s) => sum + s.musicList.length, 0);
             return {
                 success: true,
-                sheetsCount: data.musicSheets.length,
+                sheetsCount,
                 songsCount,
+                radioCount: companion.radioCount,
+                onlinePlaylistsCount: companion.onlinePlaylistsCount,
+                lxSourcesCount: companion.lxSourcesCount,
+                conflictsCount: companion.conflictsCount,
             };
         } catch (e) {
             return { success: false, error: e instanceof Error ? e.message : String(e) };
@@ -331,33 +448,57 @@ class BackupStore {
             if (!creds) {
                 return { success: false, error: 'webdav_data_not_complete' };
             }
+            const songsEnabled = this.syncSongsEnabled();
+            const sections = this.enabledCompanionSections();
+            if (!songsEnabled && !sections.length)
+                return { success: false, error: '请至少开启一项同步内容' };
+            const serverKey = this.computeServerKey(creds.url, creds.username);
+            const prevMeta = readSyncMeta();
+            const sameMeta = prevMeta?.serverKey === serverKey ? prevMeta : null;
 
-            const raw = await tauriInvoke<string | null>('webdav_get', {
-                ...creds,
-                path: WEBDAV_BACKUP_PATH,
-            });
-            if (raw == null) {
-                return { success: false, error: 'webdav_backup_file_not_exist' };
-            }
-
-            const data = parseBackupData(raw);
-            const result = await this.importWithProgress(data, mode);
-            if (result.success) {
+            let result: IBackupResult = { success: true, sheetsCount: 0, songsCount: 0 };
+            let restoredHash = sameMeta?.lastSyncHash ?? null;
+            if (songsEnabled) {
+                const raw = await tauriInvoke<string | null>('webdav_get', {
+                    ...creds,
+                    path: WEBDAV_BACKUP_PATH,
+                });
+                if (raw == null) {
+                    return { success: false, error: 'webdav_backup_file_not_exist' };
+                }
+                const data = parseBackupData(raw);
+                result = await this.importWithProgress(data, mode);
+                if (!result.success) return result;
                 const latest = await this.buildBackupData();
-                const now = Date.now();
-                writeSyncMeta({
-                    serverKey: this.computeServerKey(creds.url, creds.username),
-                    lastSyncHash: computeSheetsHash(latest.musicSheets),
-                    lastSyncAt: now,
-                    lastDirection: mode === 'overwrite' ? 'pull' : 'merge',
-                });
-                this.updateSyncStatus({
-                    phase: 'success',
-                    lastSyncAt: now,
-                    lastDirection: mode === 'overwrite' ? 'pull' : 'merge',
-                });
+                restoredHash = computeSheetsHash(latest.musicSheets);
             }
-            return result;
+            const companion = await this.restoreCompanion(
+                creds,
+                sections,
+                mode,
+                sameMeta?.sectionBases ?? {},
+                !songsEnabled,
+            );
+            const now = Date.now();
+            writeSyncMeta({
+                serverKey,
+                lastSyncHash: restoredHash,
+                lastSyncAt: now,
+                lastDirection: mode === 'overwrite' ? 'pull' : 'merge',
+                sectionBases: companion.bases,
+            });
+            this.updateSyncStatus({
+                phase: 'success',
+                lastSyncAt: now,
+                lastDirection: mode === 'overwrite' ? 'pull' : 'merge',
+            });
+            return {
+                ...result,
+                radioCount: companion.radioCount,
+                onlinePlaylistsCount: companion.onlinePlaylistsCount,
+                lxSourcesCount: companion.lxSourcesCount,
+                conflictsCount: companion.conflictsCount,
+            };
         } catch (e) {
             return { success: false, error: e instanceof Error ? e.message : String(e) };
         }
@@ -442,10 +583,14 @@ class BackupStore {
     }
 
     private handleLocalSheetsMutated(): void {
+        this.scheduleAutoSyncIfReady(AUTO_SYNC_DEBOUNCE_MS);
+    }
+
+    private scheduleAutoSyncIfReady(delay: number): void {
         if (!this.config['backup.webdav.autoSync'] || !this.hasWebDavCredentials()) {
             return;
         }
-        this.scheduleAutoSync(AUTO_SYNC_DEBOUNCE_MS);
+        this.scheduleAutoSync(delay);
     }
 
     private scheduleAutoSync(delay: number): void {
@@ -455,6 +600,313 @@ class BackupStore {
             if (!this.config['backup.webdav.autoSync']) return;
             void this.syncWebDAV();
         }, delay);
+    }
+
+    private syncSongsEnabled(): boolean {
+        return this.config['backup.webdav.syncSongs'] ?? true;
+    }
+
+    private enabledCompanionSections(): CompanionSectionKey[] {
+        const sections: CompanionSectionKey[] = [];
+        if (this.config['backup.webdav.syncRadio'] ?? true) sections.push('domesticRadio');
+        if (this.config['backup.webdav.syncOnlinePlaylists'] ?? true)
+            sections.push('onlinePlaylists');
+        // 脚本可能包含私有令牌，默认关闭，只有用户明确开启才读写该分区。
+        if (this.config['backup.webdav.syncLxSources'] ?? false) sections.push('lxSources');
+        return sections;
+    }
+
+    private companionSectionLimit(section: CompanionSectionKey): number {
+        if (section === 'domesticRadio') return COMPANION_MAX_RADIO_ITEMS;
+        if (section === 'onlinePlaylists') return COMPANION_MAX_ONLINE_PLAYLIST_ITEMS;
+        return COMPANION_MAX_LX_SOURCE_ITEMS;
+    }
+
+    private assertCompanionOutputLimit(
+        section: CompanionSectionKey,
+        entryCount: number,
+        passthroughCount: number,
+    ): void {
+        if (entryCount + passthroughCount > this.companionSectionLimit(section)) {
+            throw new Error('合并后的同步条目超过数量限制，请减少后重试');
+        }
+    }
+
+    private async readCompanionSection(section: CompanionSectionKey): Promise<IParsedSection> {
+        const parsed =
+            section === 'domesticRadio'
+                ? await readLocalRadioSection()
+                : section === 'onlinePlaylists'
+                  ? await readLocalOnlinePlaylistSection()
+                  : await readLocalLxSection();
+        if (parsed.entries.length > this.companionSectionLimit(section))
+            throw new Error('要同步的条目超过数量限制，请减少后重试');
+        return parsed;
+    }
+
+    private parseRemoteCompanionSection(
+        document: CompanionDocument | null,
+        section: CompanionSectionKey,
+    ): IParsedSection | null {
+        const items = sectionItems(document, section);
+        if (items === undefined) return null;
+        const limit = this.companionSectionLimit(section);
+        if (items.length > limit) throw new Error('远程同步条目超过数量限制，请减少后重试');
+        const parsed =
+            section === 'domesticRadio'
+                ? parseRadioItems(items, isDomesticRadioId)
+                : section === 'onlinePlaylists'
+                  ? parseOnlinePlaylistItems(items)
+                  : parseLxItems(items);
+        if (parsed.entries.length > limit)
+            throw new Error('远程同步条目超过数量限制，请减少后重试');
+        return parsed;
+    }
+
+    private async applyCompanionEntries(
+        section: CompanionSectionKey,
+        entries: ISyncEntry[],
+        observedEntries?: ISyncEntry[],
+    ): Promise<void> {
+        if (section === 'domesticRadio') await applyRadioEntries(entries);
+        else if (section === 'onlinePlaylists')
+            await applyOnlinePlaylistEntries(entries, observedEntries);
+        else await applyLxEntries(entries);
+    }
+
+    private async getCompanionDocument(creds: {
+        url: string;
+        username: string;
+        password: string;
+    }): Promise<{ raw: string | null; document: CompanionDocument | null }> {
+        const raw = await tauriInvoke<string | null>('webdav_get', {
+            ...creds,
+            path: COMPANION_SYNC_PATH,
+        });
+        return { raw, document: raw == null ? null : parseCompanionDocument(raw) };
+    }
+
+    private async putCompanionDocument(
+        creds: { url: string; username: string; password: string },
+        document: CompanionDocument,
+    ): Promise<void> {
+        await tauriInvoke('webdav_put', {
+            ...creds,
+            path: COMPANION_SYNC_PATH,
+            content: encodeCompanionDocument(document),
+        });
+    }
+
+    private async syncCompanion(
+        creds: { url: string; username: string; password: string },
+        sections: CompanionSectionKey[],
+        previousBases: Record<string, Record<string, string>>,
+    ): Promise<ICompanionOutcome> {
+        if (!sections.length) {
+            return {
+                direction: 'noop',
+                bases: previousBases,
+                radioCount: 0,
+                onlinePlaylistsCount: 0,
+                lxSourcesCount: 0,
+                conflictsCount: 0,
+            };
+        }
+        const { document: remoteDocument } = await this.getCompanionDocument(creds);
+        let document = remoteDocument ?? emptyCompanionDocument();
+        const nextBases: Record<string, Record<string, string>> = { ...previousBases };
+        const replacements: Partial<Record<CompanionSectionKey, Record<string, unknown>[]>> = {};
+        const localToApply = new Map<
+            CompanionSectionKey,
+            { entries: ISyncEntry[]; observedEntries: ISyncEntry[] }
+        >();
+        let conflicts = 0;
+        let radioCount = 0;
+        let onlinePlaylistsCount = 0;
+        let lxSourcesCount = 0;
+        let remoteChanged = false;
+
+        for (const section of sections) {
+            const local = await this.readCompanionSection(section);
+            const remote = this.parseRemoteCompanionSection(remoteDocument, section);
+            let merged: ISyncEntry[];
+            let passthrough: Record<string, unknown>[];
+            if (!remote) {
+                // 分区缺失表示另一端尚未支持，不能当成远端删除。
+                merged = [...local.entries].sort((a, b) =>
+                    a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+                );
+                passthrough = [];
+            } else {
+                const outcome = mergeEntries(local.entries, remote.entries, previousBases[section]);
+                merged = outcome.entries;
+                passthrough = remote.passthrough;
+                conflicts += outcome.conflicts;
+            }
+            this.assertCompanionOutputLimit(section, merged.length, passthrough.length);
+            if (section === 'domesticRadio') radioCount = merged.length;
+            else if (section === 'onlinePlaylists') onlinePlaylistsCount = merged.length;
+            else lxSourcesCount = merged.length;
+            if (!equalFingerprints(local.entries, merged)) {
+                localToApply.set(section, { entries: merged, observedEntries: local.entries });
+            }
+            if (!remote || !equalFingerprints(remote.entries, merged)) {
+                replacements[section] = itemsFromEntries(merged, passthrough);
+                remoteChanged = true;
+            }
+            nextBases[section] = fingerprintRecord(merged);
+        }
+
+        if (remoteChanged) {
+            document = withSections(document, replacements);
+            await this.putCompanionDocument(creds, document);
+        }
+        for (const [section, pending] of localToApply) {
+            await this.applyCompanionEntries(section, pending.entries, pending.observedEntries);
+        }
+        const direction: WebDavSyncDirection =
+            localToApply.size && remoteChanged
+                ? 'merge'
+                : localToApply.size
+                  ? 'pull'
+                  : remoteChanged
+                    ? 'push'
+                    : 'noop';
+        return {
+            direction,
+            bases: nextBases,
+            radioCount,
+            onlinePlaylistsCount,
+            lxSourcesCount,
+            conflictsCount: conflicts,
+        };
+    }
+
+    private async backupCompanion(
+        creds: { url: string; username: string; password: string },
+        sections: CompanionSectionKey[],
+    ): Promise<ICompanionOutcome> {
+        if (!sections.length) {
+            return {
+                direction: 'push',
+                bases: {},
+                radioCount: 0,
+                onlinePlaylistsCount: 0,
+                lxSourcesCount: 0,
+                conflictsCount: 0,
+            };
+        }
+        const { document: remoteDocument } = await this.getCompanionDocument(creds);
+        let document = remoteDocument ?? emptyCompanionDocument();
+        const replacements: Partial<Record<CompanionSectionKey, Record<string, unknown>[]>> = {};
+        let conflicts = 0;
+        let radioCount = 0;
+        let onlinePlaylistsCount = 0;
+        let lxSourcesCount = 0;
+        let changed = remoteDocument === null;
+
+        for (const section of sections) {
+            const local = await this.readCompanionSection(section);
+            const remote = this.parseRemoteCompanionSection(remoteDocument, section);
+            // 单向上传只取并集，不把本机没有的条目当成删除。
+            const outcome = remote
+                ? mergeEntries(local.entries, remote.entries, undefined)
+                : {
+                      entries: [...local.entries].sort((a, b) =>
+                          a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+                      ),
+                      conflicts: 0,
+                  };
+            const passthrough = remote?.passthrough ?? [];
+            this.assertCompanionOutputLimit(section, outcome.entries.length, passthrough.length);
+            conflicts += outcome.conflicts;
+            if (section === 'domesticRadio') radioCount = outcome.entries.length;
+            else if (section === 'onlinePlaylists') onlinePlaylistsCount = outcome.entries.length;
+            else lxSourcesCount = outcome.entries.length;
+            if (!remote || !equalFingerprints(remote.entries, outcome.entries)) {
+                replacements[section] = itemsFromEntries(outcome.entries, passthrough);
+                changed = true;
+            }
+        }
+        if (changed) {
+            document = withSections(document, replacements);
+            await this.putCompanionDocument(creds, document);
+        }
+        return {
+            direction: 'push',
+            bases: {},
+            radioCount,
+            onlinePlaylistsCount,
+            lxSourcesCount,
+            conflictsCount: conflicts,
+        };
+    }
+
+    private async restoreCompanion(
+        creds: { url: string; username: string; password: string },
+        sections: CompanionSectionKey[],
+        mode: RestoreMode,
+        previousBases: Record<string, Record<string, string>>,
+        requireFile: boolean,
+    ): Promise<ICompanionOutcome> {
+        if (!sections.length) {
+            return {
+                direction: 'noop',
+                bases: previousBases,
+                radioCount: 0,
+                onlinePlaylistsCount: 0,
+                lxSourcesCount: 0,
+                conflictsCount: 0,
+            };
+        }
+        const { raw, document } = await this.getCompanionDocument(creds);
+        if (raw == null || !document) {
+            if (requireFile) throw new Error('远程同步数据不存在');
+            return {
+                direction: 'noop',
+                bases: previousBases,
+                radioCount: 0,
+                onlinePlaylistsCount: 0,
+                lxSourcesCount: 0,
+                conflictsCount: 0,
+            };
+        }
+        const nextBases = { ...previousBases };
+        let conflicts = 0;
+        let radioCount = 0;
+        let onlinePlaylistsCount = 0;
+        let lxSourcesCount = 0;
+        for (const section of sections) {
+            const remote = this.parseRemoteCompanionSection(document, section);
+            if (!remote) continue;
+            const local = await this.readCompanionSection(section);
+            const outcome =
+                mode === 'overwrite'
+                    ? {
+                          entries: [...remote.entries].sort((a, b) =>
+                              a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+                          ),
+                          conflicts: 0,
+                      }
+                    : mergeEntries(local.entries, remote.entries, undefined);
+            conflicts += outcome.conflicts;
+            if (section === 'domesticRadio') radioCount = outcome.entries.length;
+            else if (section === 'onlinePlaylists') onlinePlaylistsCount = outcome.entries.length;
+            else lxSourcesCount = outcome.entries.length;
+            if (!equalFingerprints(local.entries, outcome.entries)) {
+                await this.applyCompanionEntries(section, outcome.entries);
+            }
+            // 追加恢复后本机可能比远端多，基线记录远端内容，下次同步会推送本机新增项。
+            nextBases[section] = fingerprintRecord(remote.entries);
+        }
+        return {
+            direction: 'noop',
+            bases: nextBases,
+            radioCount,
+            onlinePlaylistsCount,
+            lxSourcesCount,
+            conflictsCount: conflicts,
+        };
     }
 
     private async performSync(): Promise<IWebDavSyncResult> {
@@ -477,102 +929,128 @@ class BackupStore {
                 });
                 return { success: false, error: 'webdav_data_not_complete' };
             }
+            const songsEnabled = this.syncSongsEnabled();
+            const companionSections = this.enabledCompanionSections();
+            if (!songsEnabled && !companionSections.length) {
+                this.updateSyncStatus({
+                    phase: 'success',
+                    lastSyncAt: this.syncStatus.lastSyncAt,
+                    lastDirection: 'noop',
+                });
+                return { success: true, direction: 'noop', sheetsCount: 0, songsCount: 0 };
+            }
 
             const serverKey = this.computeServerKey(creds.url, creds.username);
             const prevMeta = readSyncMeta();
-            const baseHash = prevMeta?.serverKey === serverKey ? prevMeta.lastSyncHash : null;
+            const sameServer = prevMeta?.serverKey === serverKey ? prevMeta : null;
+            const baseHash = sameServer?.lastSyncHash ?? null;
+            const previousBases = sameServer?.sectionBases ?? {};
 
-            const raw = await tauriInvoke<string | null>('webdav_get', {
-                ...creds,
-                path: WEBDAV_BACKUP_PATH,
-            });
-            const remote = raw == null ? null : parseBackupData(raw);
-            if (remote?.skippedSongsCount) {
-                // 自动同步不能把有损清洗当作远端主动删除，也不能把清洗结果回写到远端。
-                throw new Error(`WebDAV 备份含 ${remote.skippedSongsCount} 条无效曲目，请手动恢复`);
-            }
-            const remoteData = remote?.data ?? null;
-            const remoteSheets = remoteData ? withoutRadioInBackup(remoteData.musicSheets) : [];
-            const localData = await this.buildBackupData();
-            const localHash = computeSheetsHash(localData.musicSheets);
+            let finalSheets: IBackupSheet[] = [];
+            let finalHash: string | null = baseHash;
+            let sheetDirection: WebDavSyncDirection = 'noop';
 
-            let finalSheets: IBackupSheet[];
-            let finalHash: string;
-            let direction: WebDavSyncDirection;
-
-            if (!remoteData || (!remoteSheets.length && remoteData.musicSheets.length > 0)) {
-                // 远端只剩旧电台收藏、且本地无歌曲数据时，不上传空歌单覆盖旧备份。
-                const keepLegacyBackup =
-                    !!remoteData &&
-                    localData.musicSheets.every(
-                        (sheet) =>
-                            sheet.id === DEFAULT_FAVORITE_SHEET_ID && !sheet.musicList.length,
+            if (songsEnabled) {
+                const raw = await tauriInvoke<string | null>('webdav_get', {
+                    ...creds,
+                    path: WEBDAV_BACKUP_PATH,
+                });
+                const remote = raw == null ? null : parseBackupData(raw);
+                if (remote?.skippedSongsCount) {
+                    // 自动同步不能把有损清洗当作远端主动删除，也不能把清洗结果回写到远端。
+                    throw new Error(
+                        `WebDAV 备份含 ${remote.skippedSongsCount} 条无效曲目，请手动恢复`,
                     );
-                if (!keepLegacyBackup) await this.putBackupData(creds, localData);
-                finalSheets = localData.musicSheets;
-                finalHash = localHash;
-                direction = keepLegacyBackup ? 'noop' : 'push';
-            } else {
-                const remoteHash = computeSheetsHash(remoteSheets);
+                }
+                const remoteData = remote?.data ?? null;
+                const remoteSheets = remoteData ? withoutRadioInBackup(remoteData.musicSheets) : [];
+                const localData = await this.buildBackupData();
+                const localHash = computeSheetsHash(localData.musicSheets);
 
-                if (localHash === remoteHash) {
+                if (!remoteData || (!remoteSheets.length && remoteData.musicSheets.length > 0)) {
+                    // 远端只剩旧电台收藏、且本地无歌曲数据时，不上传空歌单覆盖旧备份。
+                    const keepLegacyBackup =
+                        !!remoteData &&
+                        localData.musicSheets.every(
+                            (sheet) =>
+                                sheet.id === DEFAULT_FAVORITE_SHEET_ID && !sheet.musicList.length,
+                        );
+                    if (!keepLegacyBackup) await this.putBackupData(creds, localData);
                     finalSheets = localData.musicSheets;
                     finalHash = localHash;
-                    direction = 'noop';
-                } else if (baseHash && localHash === baseHash) {
-                    // 本地自上次同步未变动，远端已更新：拉取远端
-                    await musicSheetStore.applySyncedSheets(remoteSheets);
-                    finalSheets = remoteSheets;
-                    finalHash = remoteHash;
-                    direction = 'pull';
-                } else if (
-                    baseHash &&
-                    (remoteHash === baseHash ||
-                        computeSheetsHash(remoteData.musicSheets) === baseHash)
-                ) {
-                    // 兼容还含电台条目的旧同步基线，避免把未变动的远端当作冲突。
-                    await this.putBackupData(creds, localData);
-                    finalSheets = localData.musicSheets;
-                    finalHash = localHash;
-                    direction = 'push';
+                    sheetDirection = keepLegacyBackup ? 'noop' : 'push';
                 } else {
-                    const localSongCount = localData.musicSheets.reduce(
-                        (sum, s) => sum + (s.musicList?.length ?? 0),
-                        0,
-                    );
-                    if (!baseHash && localData.musicSheets.length <= 1 && localSongCount === 0) {
-                        // 全新空端首次开启同步：直接拉取远端
+                    const remoteHash = computeSheetsHash(remoteSheets);
+
+                    if (localHash === remoteHash) {
+                        finalSheets = localData.musicSheets;
+                        finalHash = localHash;
+                        sheetDirection = 'noop';
+                    } else if (baseHash && localHash === baseHash) {
+                        // 本地自上次同步未变动，远端已更新：拉取远端
                         await musicSheetStore.applySyncedSheets(remoteSheets);
                         finalSheets = remoteSheets;
                         finalHash = remoteHash;
-                        direction = 'pull';
+                        sheetDirection = 'pull';
+                    } else if (
+                        baseHash &&
+                        (remoteHash === baseHash ||
+                            computeSheetsHash(remoteData.musicSheets) === baseHash)
+                    ) {
+                        // 兼容还含电台条目的旧同步基线，避免把未变动的远端当作冲突。
+                        await this.putBackupData(creds, localData);
+                        finalSheets = localData.musicSheets;
+                        finalHash = localHash;
+                        sheetDirection = 'push';
                     } else {
-                        // 首次双端都有数据或双方离线均有变更：合并两边歌单与歌曲后再回写
-                        const mergedSheets = mergeBackupSheets(localData.musicSheets, remoteSheets);
-                        const mergedHash = computeSheetsHash(mergedSheets);
-                        if (mergedHash !== localHash) {
-                            await musicSheetStore.applySyncedSheets(mergedSheets);
+                        const localSongCount = localData.musicSheets.reduce(
+                            (sum, s) => sum + (s.musicList?.length ?? 0),
+                            0,
+                        );
+                        if (
+                            !baseHash &&
+                            localData.musicSheets.length <= 1 &&
+                            localSongCount === 0
+                        ) {
+                            // 全新空端首次开启同步：直接拉取远端
+                            await musicSheetStore.applySyncedSheets(remoteSheets);
+                            finalSheets = remoteSheets;
+                            finalHash = remoteHash;
+                            sheetDirection = 'pull';
+                        } else {
+                            // 首次双端都有数据或双方离线均有变更：合并两边歌单与歌曲后再回写
+                            const mergedSheets = mergeBackupSheets(
+                                localData.musicSheets,
+                                remoteSheets,
+                            );
+                            const mergedHash = computeSheetsHash(mergedSheets);
+                            if (mergedHash !== localHash) {
+                                await musicSheetStore.applySyncedSheets(mergedSheets);
+                            }
+                            if (mergedHash !== remoteHash) {
+                                await this.putBackupData(creds, {
+                                    version: 1,
+                                    createdAt: Date.now(),
+                                    musicSheets: mergedSheets,
+                                });
+                            }
+                            finalSheets = mergedSheets;
+                            finalHash = mergedHash;
+                            sheetDirection = 'merge';
                         }
-                        if (mergedHash !== remoteHash) {
-                            await this.putBackupData(creds, {
-                                version: 1,
-                                createdAt: Date.now(),
-                                musicSheets: mergedSheets,
-                            });
-                        }
-                        finalSheets = mergedSheets;
-                        finalHash = mergedHash;
-                        direction = 'merge';
                     }
                 }
             }
 
+            const companion = await this.syncCompanion(creds, companionSections, previousBases);
+            const direction = mergeSyncDirections(sheetDirection, companion.direction);
             const now = Date.now();
             writeSyncMeta({
                 serverKey,
                 lastSyncHash: finalHash,
                 lastSyncAt: now,
                 lastDirection: direction,
+                sectionBases: companion.bases,
             });
             this.updateSyncStatus({
                 phase: 'success',
@@ -586,6 +1064,10 @@ class BackupStore {
                 direction,
                 sheetsCount: finalSheets.length,
                 songsCount,
+                radioCount: companion.radioCount,
+                onlinePlaylistsCount: companion.onlinePlaylistsCount,
+                lxSourcesCount: companion.lxSourcesCount,
+                conflictsCount: companion.conflictsCount,
             };
         } catch (e) {
             const error = e instanceof Error ? e.message : String(e);

@@ -21,6 +21,17 @@ import type {
     WebDavSyncDirection,
 } from '@appTypes/infra/backup';
 
+function syncResultDetail(result: IBackupResult): string | undefined {
+    const parts: string[] = [];
+    if (result.sheetsCount !== undefined) parts.push(`歌单 ${result.sheetsCount}`);
+    if (result.radioCount !== undefined) parts.push(`电台 ${result.radioCount}`);
+    if (result.onlinePlaylistsCount !== undefined)
+        parts.push(`在线歌单 ${result.onlinePlaylistsCount}`);
+    if (result.lxSourcesCount !== undefined) parts.push(`音源 ${result.lxSourcesCount}`);
+    if (result.conflictsCount) parts.push(`${result.conflictsCount} 项冲突，已保留本机版本`);
+    return parts.length ? parts.join(' · ') : undefined;
+}
+
 /**
  * 备份与恢复设置
  *
@@ -30,6 +41,12 @@ export function BackupSection() {
     const { t } = useTranslation();
     const [resumeBehavior, setResumeBehavior] = useConfigValue('backup.resumeBehavior');
     const [autoSync, setAutoSync] = useConfigValue('backup.webdav.autoSync');
+    const [syncSongs, setSyncSongs] = useConfigValue('backup.webdav.syncSongs');
+    const [syncRadio, setSyncRadio] = useConfigValue('backup.webdav.syncRadio');
+    const [syncOnlinePlaylists, setSyncOnlinePlaylists] = useConfigValue(
+        'backup.webdav.syncOnlinePlaylists',
+    );
+    const [syncLxSources, setSyncLxSources] = useConfigValue('backup.webdav.syncLxSources');
 
     const webdavUrl = useBufferedConfigInput('backup.webdav.url');
     const webdavUsername = useBufferedConfigInput('backup.webdav.username');
@@ -220,7 +237,10 @@ export function BackupSection() {
         try {
             const result = await backup.syncWebDAV();
             if (result.success) {
-                showToast(directionText(result.direction), { type: 'info' });
+                showToast(directionText(result.direction), {
+                    type: 'info',
+                    description: syncResultDetail(result),
+                });
             } else if (result.error) {
                 showToast(
                     t('settings.backup.webdav_sync_fail', {
@@ -263,13 +283,33 @@ export function BackupSection() {
         [flushWebDavInputs, handleSyncWebDAV, hasCompleteWebDavInputs, setAutoSync, t],
     );
 
+    const handleToggleLxSources = useCallback(
+        (enabled: boolean) => {
+            if (!enabled) {
+                setSyncLxSources(false);
+                return;
+            }
+            showModal('ConfirmModal', {
+                title: t('settings.backup.webdav_sync_lx_confirm_title'),
+                message: t('settings.backup.webdav_sync_lx_confirm_message'),
+                confirmText: t('settings.backup.webdav_sync_lx_confirm'),
+                confirmDanger: true,
+                onConfirm: () => setSyncLxSources(true),
+            });
+        },
+        [setSyncLxSources, t],
+    );
+
     const handleBackupToWebDAV = useCallback(async () => {
         flushWebDavInputs();
         setOperating(true);
         try {
             const result = await backup.backupToWebDAV();
             if (result.success) {
-                showToast(t('settings.backup.backup_success'), { type: 'info' });
+                showToast(t('settings.backup.backup_success'), {
+                    type: 'info',
+                    description: syncResultDetail(result),
+                });
             } else if (result.error) {
                 showToast(
                     t('settings.backup.backup_fail', {
@@ -419,6 +459,50 @@ export function BackupSection() {
                                 checked={autoSync ?? false}
                                 onChange={handleToggleAutoSync}
                                 disabled={operating}
+                            />
+                        }
+                    />
+                    <SettingRow
+                        label={t('settings.backup.webdav_sync_songs_label')}
+                        description={t('settings.backup.webdav_sync_songs_desc')}
+                        control={
+                            <Toggle
+                                checked={syncSongs ?? true}
+                                onChange={setSyncSongs}
+                                disabled={operating || syncStatus.phase === 'syncing'}
+                            />
+                        }
+                    />
+                    <SettingRow
+                        label={t('settings.backup.webdav_sync_radio_label')}
+                        description={t('settings.backup.webdav_sync_radio_desc')}
+                        control={
+                            <Toggle
+                                checked={syncRadio ?? true}
+                                onChange={setSyncRadio}
+                                disabled={operating || syncStatus.phase === 'syncing'}
+                            />
+                        }
+                    />
+                    <SettingRow
+                        label={t('settings.backup.webdav_sync_online_label')}
+                        description={t('settings.backup.webdav_sync_online_desc')}
+                        control={
+                            <Toggle
+                                checked={syncOnlinePlaylists ?? true}
+                                onChange={setSyncOnlinePlaylists}
+                                disabled={operating || syncStatus.phase === 'syncing'}
+                            />
+                        }
+                    />
+                    <SettingRow
+                        label={t('settings.backup.webdav_sync_lx_label')}
+                        description={t('settings.backup.webdav_sync_lx_desc')}
+                        control={
+                            <Toggle
+                                checked={syncLxSources ?? false}
+                                onChange={handleToggleLxSources}
+                                disabled={operating || syncStatus.phase === 'syncing'}
                             />
                         }
                     />

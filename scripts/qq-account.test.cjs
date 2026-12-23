@@ -361,7 +361,7 @@ test('QQ 会话资料只保留展示字段', () => {
     assert.equal(normalize.normalizeQqProfile({}), null);
 });
 
-test('老 hiddenNavItems 只补 QQ / 汽水，不覆盖原选择', () => {
+test('老 hiddenNavItems 只补默认隐藏入口，不覆盖原选择', () => {
     const result = migrate.migrateHiddenNavItems({
         'customize.hiddenNavItems': ['radio'],
         'customize.hiddenNavDefaultsApplied': false,
@@ -370,6 +370,7 @@ test('老 hiddenNavItems 只补 QQ / 汽水，不覆盖原选择', () => {
     assert.deepEqual(result.config['customize.hiddenNavItems'], [
         'radio',
         'qq-music',
+        'kugou-music',
         'qishui-music',
     ]);
     assert.equal(result.config['customize.hiddenNavDefaultsApplied'], true);
@@ -379,6 +380,7 @@ test('老 hiddenNavItems 只补 QQ / 汽水，不覆盖原选择', () => {
     assert.deepEqual(again.config['customize.hiddenNavItems'], [
         'radio',
         'qq-music',
+        'kugou-music',
         'qishui-music',
     ]);
 });

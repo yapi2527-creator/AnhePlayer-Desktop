@@ -1,7 +1,6 @@
 import { readLxUpdateUrl, type LxPluginUpdateNotice } from '@infra/pluginManager/common/lxRuntime';
 import pluginManager from '@infra/pluginManager/renderer';
 import { syncKV } from '@renderer/common/kvStore';
-import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 
 export function getUpdateAlertFingerprint(
     notice: Pick<LxPluginUpdateNotice, 'log' | 'updateUrl'>,
@@ -57,11 +56,6 @@ export function handleIncomingPluginUpdateAlert(notice: LxPluginUpdateNotice): v
         updateUrl: notice.updateUrl ? readLxUpdateUrl(notice.updateUrl) : undefined,
     };
 
-    const shouldPopup =
-        pluginManager.isSourceEnabled(safeNotice.sourceHash) && !isUpdateAlertDismissed(safeNotice);
-
-    pluginManager.recordPluginUpdateAlert(safeNotice, { enqueue: shouldPopup });
-    if (shouldPopup) {
-        showModal('PluginUpdateAlertModal');
-    }
+    // 通知只更新管理页状态，由用户点击当前音源旁的提示图标查看详情。
+    pluginManager.recordPluginUpdateAlert(safeNotice);
 }

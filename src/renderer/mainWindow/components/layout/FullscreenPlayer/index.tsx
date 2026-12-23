@@ -14,6 +14,11 @@ import { cn } from '@common/cn';
 import { isSameMedia } from '@common/mediaKey';
 import { isRadioMedia } from '@common/radioBrowser';
 import { transition as motionTransition } from '@common/motionTokens';
+import {
+    getCachedSubsonicArtwork,
+    isSubsonicCoverRef,
+    resolveSubsonicArtwork,
+} from '@infra/subsonic/renderer';
 import { useCurrentMusic } from '@renderer/mainWindow/core/trackPlayer/hooks';
 import { currentLyricAtom, currentMusicAtom } from '@renderer/mainWindow/core/trackPlayer/store';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
@@ -113,7 +118,42 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
 
     const settingsTriggerRef = useRef<HTMLButtonElement>(null);
 
-    const artworkSrc = currentMusic?.artwork;
+    const rawArtwork = currentMusic?.artwork ?? undefined;
+    const isSubsonicCover = isSubsonicCoverRef(rawArtwork);
+    const cachedSubsonicArtwork = isSubsonicCover
+        ? getCachedSubsonicArtwork(rawArtwork, 512)
+        : undefined;
+    const [resolvedSubsonicArtwork, setResolvedSubsonicArtwork] = useState<{
+        ref: string;
+        url?: string;
+    } | null>(null);
+
+    // 音乐服务器封面引用无法直接交给 <img>，进入全屏播放页时按需解析高清封面
+    useEffect(() => {
+        if (!open || !isSubsonicCover || !rawArtwork) {
+            setResolvedSubsonicArtwork(null);
+            return;
+        }
+        const cached = getCachedSubsonicArtwork(rawArtwork, 512);
+        if (cached) {
+            setResolvedSubsonicArtwork({ ref: rawArtwork, url: cached });
+            return;
+        }
+        const controller = new AbortController();
+        void resolveSubsonicArtwork(rawArtwork, { size: 512, signal: controller.signal }).then(
+            (url) => {
+                if (!controller.signal.aborted) {
+                    setResolvedSubsonicArtwork({ ref: rawArtwork, url });
+                }
+            },
+        );
+        return () => controller.abort();
+    }, [open, rawArtwork, isSubsonicCover]);
+
+    const artworkSrc = isSubsonicCover
+        ? (cachedSubsonicArtwork ??
+          (resolvedSubsonicArtwork?.ref === rawArtwork ? resolvedSubsonicArtwork.url : undefined))
+        : rawArtwork;
 
     // 歌词状态（翻译可用性）
     const hasTranslation = useAtomValue(hasLyricTranslationAtom);

@@ -1,7 +1,9 @@
 export const LX_MEDIA_BUDGET_MS = 30_000;
+export const LX_DOWNLOAD_BUDGET_MS = 60_000;
 export const LX_MEDIA_ATTEMPT_MS = 20_000;
 export const LX_HTTP_TIMEOUT_MS = 15_000;
 export const LX_HTTP_MAX_MS = 30_000;
+export const LX_MAX_CONCURRENT_REQUESTS = 96;
 
 const STANDARD_METHODS = new Set([
     'GET',
@@ -187,7 +189,8 @@ export function describeLxFailure(
 export function isLxRetryable(failure: LxFailure): boolean {
     return (
         failure.code === 'network' ||
-        (failure.code === 'http-status' && (failure.status ?? 0) >= 500)
+        failure.code === 'request-limit' ||
+        (failure.code === 'http-status' && ((failure.status ?? 0) >= 500 || failure.status === 429))
     );
 }
 

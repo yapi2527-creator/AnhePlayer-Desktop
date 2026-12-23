@@ -373,6 +373,45 @@
     white-space: nowrap;
 }
 
+// ── Item actions ──
+.l-queue-drawer__item-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-0-5);
+    flex-shrink: 0;
+}
+
+.l-queue-drawer__item-actions .l-queue-drawer__item-action {
+    width: 24px;
+    height: 24px;
+    color: var(--color-text-placeholder);
+    transition:
+        color var(--duration-fast) var(--ease-standard),
+        opacity var(--duration-fast) var(--ease-standard);
+
+    // 保留 24px 点击热区，将图标本身收紧为 14px，与同排 12px 移除按钮协调。
+    > svg {
+        width: var(--icon-xs);
+        height: var(--icon-xs);
+    }
+
+    &:hover:not(:disabled) {
+        color: var(--color-text-primary);
+    }
+}
+
+.l-queue-drawer__item-actions .favorite-btn.is-active {
+    color: var(--color-favorite);
+}
+
+.l-queue-drawer__item-actions .download-btn.is-error {
+    color: var(--color-status-danger-text);
+}
+
+.l-queue-drawer__item-actions .download-btn.is-completed {
+    color: var(--color-status-success-text);
+}
+
 // ── Remove button ──
 .l-queue-drawer__item-remove {
     display: flex;

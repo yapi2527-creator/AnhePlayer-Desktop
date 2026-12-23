@@ -1,0 +1,178 @@
+.kugou-claim-result-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+
+    &__login {
+        display: flex;
+        justify-content: center;
+        padding: 4px 0 12px;
+    }
+
+    &__account {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px;
+        border-radius: 12px;
+        background-color: var(--color-fill-subtle);
+    }
+
+    &__avatar {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        color: var(--color-text-secondary);
+        background-color: var(--color-fill-base);
+    }
+
+    &__account-info {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    &__account-name-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    &__account-name {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--color-text-primary);
+    }
+
+    &__auto-tag {
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        line-height: 1.4;
+        color: var(--color-text-secondary);
+        background-color: var(--color-fill-base);
+    }
+
+    &__auto-tag--on {
+        color: var(--color-status-success-text);
+        background-color: color-mix(in srgb, var(--color-status-success-text) 12%, transparent);
+    }
+
+    &__uid {
+        font-size: 12px;
+        color: var(--color-text-secondary);
+    }
+
+    &__status {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 14px;
+        border: 1px solid var(--color-border-subtle);
+        border-radius: 12px;
+        background-color: var(--color-fill-base);
+
+        &--success {
+            border-color: color-mix(in srgb, var(--color-status-success-text) 35%, transparent);
+            background-color: color-mix(in srgb, var(--color-status-success-text) 8%, transparent);
+
+            .kugou-claim-result-modal__status-icon {
+                color: var(--color-status-success-text);
+            }
+        }
+
+        &--info {
+            .kugou-claim-result-modal__status-icon {
+                color: var(--color-fill-brand);
+            }
+        }
+
+        &--warning {
+            border-color: var(--color-status-warn-border);
+            background-color: color-mix(in srgb, var(--color-status-warn-fill) 8%, transparent);
+
+            .kugou-claim-result-modal__status-icon {
+                color: var(--color-status-warn-text);
+            }
+        }
+
+        &--danger {
+            border-color: var(--color-status-danger-border);
+            background-color: var(--color-status-danger-bg);
+
+            .kugou-claim-result-modal__status-icon {
+                color: var(--color-status-danger-text);
+            }
+        }
+    }
+
+    &__status-icon {
+        flex: none;
+        margin-top: 1px;
+    }
+
+    &__status-content {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+    }
+
+    &__status-title {
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 1.4;
+        color: var(--color-text-primary);
+    }
+
+    &__status-detail {
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--color-text-secondary);
+        word-break: break-word;
+    }
+
+    &__grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+
+    &__row {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 9px 10px;
+        border-radius: 8px;
+        background-color: var(--color-fill-subtle);
+
+        &--full {
+            grid-column: 1 / -1;
+        }
+    }
+
+    &__row-label {
+        font-size: 11px;
+        color: var(--color-text-secondary);
+    }
+
+    &__row-value {
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--color-text-primary);
+        word-break: break-word;
+    }
+
+    &__note {
+        margin: 0;
+        font-size: 11px;
+        line-height: 1.6;
+        color: var(--color-text-secondary);
+    }
+}

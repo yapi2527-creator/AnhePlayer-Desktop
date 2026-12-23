@@ -51,11 +51,11 @@ interface PlaylistDetail {
     playlistId: string;
     title: string;
     songs: IMusic.IMusicItem[];
-    /** number = 下一页 offset；null = 已到底 */
-    nextOffset: number | null;
     status: RequestStatus;
-    loadMoreStatus: RequestStatus;
 }
+
+/** 歌单全量拉取最大页数保护（单页 200 首，覆盖最大合法偏移 100,000） */
+const MAX_PLAYLIST_SONG_PAGES = 500;
 
 function mergePlaylists(
     previous: PlaylistGridItem[],
@@ -118,16 +118,21 @@ export default function QqMusicPage() {
     const playlistStatusRef = useRef(playlistStatus);
     const playlistLoadMoreStatusRef = useRef(playlistLoadMoreStatus);
     const playlistNextOffsetRef = useRef<number | null>(playlistNextOffset);
-    const detailNextOffsetRef = useRef<number | null>(null);
-    const detailLoadMoreStatusRef = useRef<RequestStatus>(RequestStatus.Done);
 
     currentUserIdRef.current = userId;
     recommendStatusRef.current = recommendStatus;
     playlistStatusRef.current = playlistStatus;
     playlistLoadMoreStatusRef.current = playlistLoadMoreStatus;
     playlistNextOffsetRef.current = playlistNextOffset;
-    detailNextOffsetRef.current = playlistDetail?.nextOffset ?? null;
-    detailLoadMoreStatusRef.current = playlistDetail?.loadMoreStatus ?? RequestStatus.Done;
+
+    useEffect(
+        () => () => {
+            recommendSeqRef.current++;
+            playlistSeqRef.current++;
+            detailSeqRef.current++;
+        },
+        [],
+    );
 
     const clearLists = useCallback(() => {
         recommendSeqRef.current++;
@@ -137,7 +142,6 @@ export default function QqMusicPage() {
         playlistStatusRef.current = RequestStatus.Idle;
         playlistLoadMoreStatusRef.current = RequestStatus.Done;
         playlistNextOffsetRef.current = null;
-        detailNextOffsetRef.current = null;
         setRecommendSongs([]);
         setRecommendStatus(RequestStatus.Idle);
         setPlaylists([]);
@@ -145,7 +149,6 @@ export default function QqMusicPage() {
         setPlaylistNextOffset(null);
         setPlaylistLoadMoreStatus(RequestStatus.Done);
         setPlaylistDetail(null);
-        detailLoadMoreStatusRef.current = RequestStatus.Done;
         setSearchValue('');
     }, []);
 
@@ -267,76 +270,63 @@ export default function QqMusicPage() {
     );
 
     const loadPlaylistSongs = useCallback(
-        async (
-            target: { playlistId: string; title: string },
-            targetUserId: string,
-            mode: 'replace' | 'append',
-        ) => {
+        async (target: { playlistId: string; title: string }, targetUserId: string) => {
             if (!targetUserId) return;
-            if (mode === 'append' && detailLoadMoreStatusRef.current === RequestStatus.Pending) {
-                return;
-            }
-            const offset = mode === 'append' ? detailNextOffsetRef.current : 0;
-            if (mode === 'append' && offset == null) return;
 
             const seq = ++detailSeqRef.current;
             const generation = generationRef.current;
-            if (mode === 'append') {
-                detailLoadMoreStatusRef.current = RequestStatus.Pending;
-            } else {
-                detailLoadMoreStatusRef.current = RequestStatus.Done;
-            }
+            const isCancelled = () =>
+                seq !== detailSeqRef.current ||
+                generation !== generationRef.current ||
+                targetUserId !== currentUserIdRef.current;
+
             setPlaylistDetail((previous) => {
                 if (!previous || previous.playlistId !== target.playlistId) return previous;
-                return mode === 'append'
-                    ? { ...previous, loadMoreStatus: RequestStatus.Pending }
-                    : { ...previous, status: RequestStatus.Pending };
+                return { ...previous, status: RequestStatus.Pending };
             });
 
             try {
-                const result = await qqAccount.getPlaylistSongs({
-                    playlistId: target.playlistId,
-                    offset,
-                    expectedUserId: targetUserId,
-                });
-                if (
-                    seq !== detailSeqRef.current ||
-                    generation !== generationRef.current ||
-                    targetUserId !== currentUserIdRef.current
-                ) {
-                    return;
+                const allSongs: IMusic.IMusicItem[] = [];
+                let resolvedTitle = target.title;
+                let offset: number | null = 0;
+
+                for (let page = 0; offset != null && page < MAX_PLAYLIST_SONG_PAGES; page += 1) {
+                    const result = await qqAccount.getPlaylistSongs({
+                        playlistId: target.playlistId,
+                        offset,
+                        expectedUserId: targetUserId,
+                    });
+                    if (isCancelled()) return;
+                    if (result.title) resolvedTitle = result.title;
+                    allSongs.push(...result.songs);
+
+                    const nextOffset = result.nextOffset ?? null;
+                    if (nextOffset == null || result.songs.length === 0) break;
+                    if (nextOffset <= offset) {
+                        throw new Error('QQ 音乐歌单分页偏移未前进');
+                    }
+                    offset = nextOffset;
                 }
-                if (mode === 'append') detailLoadMoreStatusRef.current = RequestStatus.Done;
+
+                if (isCancelled()) return;
                 setPlaylistDetail((previous) => {
                     if (!previous || previous.playlistId !== target.playlistId) return previous;
                     return {
                         ...previous,
-                        title: result.title || previous.title || target.title,
-                        songs:
-                            mode === 'append' ? [...previous.songs, ...result.songs] : result.songs,
-                        nextOffset: result.nextOffset ?? null,
+                        title: resolvedTitle || previous.title || target.title,
+                        songs: allSongs,
                         status: RequestStatus.Done,
-                        loadMoreStatus: RequestStatus.Done,
                     };
                 });
             } catch (error) {
-                if (
-                    seq !== detailSeqRef.current ||
-                    generation !== generationRef.current ||
-                    targetUserId !== currentUserIdRef.current
-                ) {
-                    return;
-                }
+                if (isCancelled()) return;
                 if (isQqSessionChanged(error)) {
                     const next = await refresh(true);
                     if (!next.connected || next.profile?.userId !== targetUserId) return;
                 }
-                if (mode === 'append') detailLoadMoreStatusRef.current = RequestStatus.Error;
                 setPlaylistDetail((previous) => {
                     if (!previous || previous.playlistId !== target.playlistId) return previous;
-                    return mode === 'append'
-                        ? { ...previous, loadMoreStatus: RequestStatus.Error }
-                        : { ...previous, status: RequestStatus.Error };
+                    return { ...previous, status: RequestStatus.Error };
                 });
             }
         },
@@ -408,7 +398,6 @@ export default function QqMusicPage() {
             void loadPlaylistSongs(
                 { playlistId: playlistDetail.playlistId, title: playlistDetail.title },
                 targetUserId,
-                'replace',
             );
             return;
         }
@@ -454,18 +443,11 @@ export default function QqMusicPage() {
                 playlistId: item.id,
                 title: item.title,
                 songs: [],
-                nextOffset: 0,
                 status: RequestStatus.Pending,
-                loadMoreStatus: RequestStatus.Done,
             });
-            detailLoadMoreStatusRef.current = RequestStatus.Done;
             setSearchValue('');
             if (userId) {
-                void loadPlaylistSongs(
-                    { playlistId: item.id, title: item.title },
-                    userId,
-                    'replace',
-                );
+                void loadPlaylistSongs({ playlistId: item.id, title: item.title }, userId);
             }
         },
         [userId, loadPlaylistSongs],
@@ -473,7 +455,6 @@ export default function QqMusicPage() {
 
     const closeDetail = useCallback(() => {
         detailSeqRef.current++;
-        detailLoadMoreStatusRef.current = RequestStatus.Done;
         setPlaylistDetail(null);
         setSearchValue('');
     }, []);
@@ -730,16 +711,14 @@ export default function QqMusicPage() {
                                     </Button>
                                     <div className="p-qq-music__detail-title">
                                         <span>{playlistDetail.title}</span>
-                                        <span className="p-qq-music__detail-count">
-                                            {t(
-                                                playlistDetail.nextOffset == null
-                                                    ? 'qq.total_count'
-                                                    : 'netease.loaded_count',
-                                                {
+                                        {(playlistDetail.status === RequestStatus.Done ||
+                                            playlistDetail.songs.length > 0) && (
+                                            <span className="p-qq-music__detail-count">
+                                                {t('qq.total_count', {
                                                     count: playlistDetail.songs.length,
-                                                },
-                                            )}
-                                        </span>
+                                                })}
+                                            </span>
+                                        )}
                                     </div>
                                 </div>
 
@@ -749,11 +728,6 @@ export default function QqMusicPage() {
                                         searchValue={searchValue}
                                         onSearchChange={setSearchValue}
                                         onPlayAll={handlePlayAll}
-                                        playAllLabel={
-                                            playlistDetail.nextOffset == null
-                                                ? undefined
-                                                : t('netease.play_loaded')
-                                        }
                                         disabled={playlistDetail.songs.length === 0}
                                     >
                                         <Button
@@ -769,6 +743,9 @@ export default function QqMusicPage() {
                                             variant="secondary"
                                             size="md"
                                             icon={<RotateCw size={16} />}
+                                            loading={
+                                                playlistDetail.status === RequestStatus.Pending
+                                            }
                                             onClick={() => void handleRefresh()}
                                         >
                                             {t('common.retry')}
@@ -797,19 +774,6 @@ export default function QqMusicPage() {
                                         onRowContextMenu={handleRowContextMenu}
                                     />
                                 )}
-                                {playlistDetail.status === RequestStatus.Done &&
-                                    playlistDetail.nextOffset != null && (
-                                        <PageMore
-                                            status={playlistDetail.loadMoreStatus}
-                                            load={() =>
-                                                void loadPlaylistSongs(
-                                                    playlistDetail,
-                                                    userId,
-                                                    'append',
-                                                )
-                                            }
-                                        />
-                                    )}
                             </>
                         ) : (
                             <>

@@ -655,6 +655,8 @@ class LocalMusicStore {
                 url: fileUrlFromPath(row.filePath),
                 localPath: row.filePath,
                 folder: row.folder,
+                fileMtime: row.fileMtime,
+                createdAt: row.createdAt,
             } as IMusic.IMusicItem;
         }
         return {
@@ -673,6 +675,8 @@ class LocalMusicStore {
             [INTERNAL_SLIM_KEY]: true,
             folder: row.folder,
             localPath: row.filePath,
+            fileMtime: row.fileMtime,
+            createdAt: row.createdAt,
         } as IMusic.IMusicItem;
     }
 

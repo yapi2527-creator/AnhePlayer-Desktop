@@ -1,0 +1,46 @@
+<svg width="440" height="240" viewBox="0 0 440 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="440" y2="240" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#242424"/>
+      <stop offset="1" stop-color="#1B1B1B"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#38A5FF"/>
+      <stop offset="1" stop-color="#0088FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="440" height="240" rx="24" fill="url(#bg)"/>
+  <circle cx="52" cy="36" r="96" fill="#0088FF" fill-opacity="0.1"/>
+  <!-- Window frame -->
+  <rect x="44" y="28" width="352" height="184" rx="16" fill="#202020" stroke="#E1E6EB" stroke-opacity="0.12"/>
+  <!-- Sidebar -->
+  <rect x="56" y="40" width="84" height="126" rx="12" fill="#FFFFFF" fill-opacity="0.04" stroke="#E1E6EB" stroke-opacity="0.1"/>
+  <rect x="68" y="54" width="42" height="7" rx="3.5" fill="#EBEEF1" fill-opacity="0.82"/>
+  <rect x="68" y="70" width="60" height="22" rx="8" fill="#0088FF" fill-opacity="0.18"/>
+  <rect x="76" y="78" width="34" height="6" rx="3" fill="#38A5FF"/>
+  <rect x="68" y="102" width="48" height="6" rx="3" fill="#E1E6EB" fill-opacity="0.4"/>
+  <rect x="68" y="118" width="54" height="6" rx="3" fill="#E1E6EB" fill-opacity="0.28"/>
+  <rect x="68" y="134" width="40" height="6" rx="3" fill="#E1E6EB" fill-opacity="0.28"/>
+  <!-- Top grouped card -->
+  <rect x="152" y="40" width="232" height="60" rx="12" fill="#FFFFFF" fill-opacity="0.045" stroke="#E1E6EB" stroke-opacity="0.1"/>
+  <rect x="166" y="54" width="32" height="32" rx="8" fill="url(#accent)"/>
+  <circle cx="182" cy="70" r="8" fill="#FFFFFF" fill-opacity="0.25"/>
+  <rect x="210" y="58" width="96" height="8" rx="4" fill="#EBEEF1" fill-opacity="0.86"/>
+  <rect x="210" y="74" width="64" height="6" rx="3" fill="#E1E6EB" fill-opacity="0.5"/>
+  <rect x="330" y="58" width="40" height="24" rx="10" fill="#0088FF"/>
+  <rect x="342" y="67" width="16" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.92"/>
+  <!-- Bottom grouped list card -->
+  <rect x="152" y="110" width="232" height="56" rx="12" fill="#FFFFFF" fill-opacity="0.045" stroke="#E1E6EB" stroke-opacity="0.1"/>
+  <rect x="166" y="122" width="112" height="6" rx="3" fill="#EBEEF1" fill-opacity="0.72"/>
+  <rect x="346" y="122" width="24" height="6" rx="3" fill="#E1E6EB" fill-opacity="0.38"/>
+  <line x1="166" y1="138" x2="370" y2="138" stroke="#E1E6EB" stroke-opacity="0.1"/>
+  <rect x="166" y="148" width="88" height="6" rx="3" fill="#E1E6EB" fill-opacity="0.5"/>
+  <rect x="346" y="148" width="24" height="6" rx="3" fill="#E1E6EB" fill-opacity="0.3"/>
+  <!-- Player bar -->
+  <rect x="56" y="176" width="328" height="24" rx="10" fill="#2A2A2C" stroke="#E1E6EB" stroke-opacity="0.1"/>
+  <rect x="66" y="182" width="12" height="12" rx="4" fill="#0088FF" fill-opacity="0.3"/>
+  <rect x="86" y="185" width="52" height="6" rx="3" fill="#EBEEF1" fill-opacity="0.72"/>
+  <rect x="160" y="186" width="152" height="4" rx="2" fill="#E1E6EB" fill-opacity="0.12"/>
+  <rect x="160" y="186" width="84" height="4" rx="2" fill="#0088FF"/>
+  <circle cx="352" cy="188" r="7" fill="#0088FF"/>
+</svg>

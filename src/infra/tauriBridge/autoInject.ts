@@ -14,6 +14,7 @@ import { registerDataBridges } from './bridges/dataBridges';
 import { registerTauriPluginManagerBridge } from './bridges/pluginManagerBridge';
 import { registerNeteaseAccountBridge } from './bridges/neteaseAccountBridge';
 import { registerQqAccountBridge } from './bridges/qqAccountBridge';
+import { registerQishuiAccountBridge } from './bridges/qishuiAccountBridge';
 
 export function injectBridgesSync(): void {
     try {
@@ -27,6 +28,7 @@ export function injectBridgesSync(): void {
         registerTauriPluginManagerBridge();
         registerNeteaseAccountBridge();
         registerQqAccountBridge();
+        registerQishuiAccountBridge();
         console.log('[TauriBridge] Synchronously auto-injected all context bridges.');
     } catch (err) {
         console.error('[TauriBridge] Failed to synchronously inject bridges:', err);

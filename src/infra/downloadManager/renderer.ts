@@ -13,11 +13,14 @@ import EventEmitter from 'eventemitter3';
 import { compositeKey } from '@common/mediaKey';
 import debounce from '@common/debounce';
 import { CONTEXT_BRIDGE_KEY } from './common/constant';
+import { showToast } from '@renderer/mainWindow/components/ui/Toast';
+import i18n from '@infra/i18n/renderer';
 import type {
     IDownloadTask,
     IDownloadProgress,
     IDownloadTaskEvent,
     IAddDownloadParams,
+    IRetryDownloadOptions,
     ActiveDownloadStatus,
 } from '@appTypes/infra/downloadManager';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
@@ -34,7 +37,8 @@ interface IMod {
     resumeTask(taskId: string): Promise<void>;
     removeTask(taskId: string): Promise<void>;
     removeDownload(platform: string, musicId: string, deleteFile?: boolean): Promise<void>;
-    retryTask(taskId: string): Promise<void>;
+    retryTask(taskId: string, options?: IRetryDownloadOptions): Promise<void>;
+    retryAllFailed(): Promise<void>;
     pauseAll(): Promise<void>;
     resumeAll(): Promise<void>;
     getTasks(page: number, pageSize: number): Promise<{ data: IDownloadTask[]; total: number }>;
@@ -68,6 +72,9 @@ class DownloadManagerRenderer {
     /** 删除已完成的下载（本地文件 + 歌单 + mediaMeta） */
     removeDownload = mod.removeDownload.bind(mod);
     retryTask = mod.retryTask.bind(mod);
+    retryAllFailed = mod.retryAllFailed.bind(mod);
+    retryTaskWithOptions = (taskId: string, options: IRetryDownloadOptions) =>
+        mod.retryTask(taskId, options);
     pauseAll = mod.pauseAll.bind(mod);
     resumeAll = mod.resumeAll.bind(mod);
 
@@ -158,6 +165,10 @@ class DownloadManagerRenderer {
         // H4: 监听任务事件（保存 unsubscribe）
         this.unsubTaskEvent = mod.onTaskEvent((event) => {
             const key = compositeKey(event.task.platform, event.task.musicId);
+
+            if (event.type === 'error' && event.task.kugouConcept) {
+                showToast(event.task.error || i18n.t('download.failed'), { type: 'warn' });
+            }
 
             // ── 更新 activeTaskMap（独立于 progress，保证 useMusicDownloadTask 性能）──
             if (event.type === 'completed' || event.type === 'removed') {

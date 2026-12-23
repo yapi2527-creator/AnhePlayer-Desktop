@@ -63,6 +63,8 @@ const NETEASE_LEVEL_TO_APP: Record<string, IMusic.IQualityKey> = {
 const PROFILE_CACHE_TTL = 30_000;
 const RADAR_PLAYLIST_NAME = '私人雷达';
 export const NETEASE_PLAYLIST_PAGE_SIZE = 50;
+/** `/weapi/v3/song/detail` 单批查询上限，用于一次性拉齐歌单全部曲目。 */
+export const NETEASE_SONG_DETAIL_BATCH_SIZE = 200;
 
 type RawSong = Record<string, any>;
 
@@ -324,7 +326,7 @@ export function createNeteaseCore(transport: INeteaseTransport) {
 
     async function getPlaylistSongs(expected: string, ids: string[]): Promise<IMusic.IMusicItem[]> {
         const { session } = await privateSession(expected);
-        if (ids.length > NETEASE_PLAYLIST_PAGE_SIZE || ids.some((id) => !positiveId(id))) {
+        if (ids.length > NETEASE_SONG_DETAIL_BATCH_SIZE || ids.some((id) => !positiveId(id))) {
             throw new Error('无效的网易云歌曲清单');
         }
         if (ids.length === 0) return [];

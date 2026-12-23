@@ -2,6 +2,7 @@ import { useRef, useState, type ChangeEvent } from 'react';
 import { CloudDownload, FileMusic, ListPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
+import { getPlatformLabel } from '@common/platformLabel';
 import { readLxPlaylists, type LxPlaylist } from '@infra/musicSheet/common/lxPlaylist';
 import { useSortedSupportedPlugins } from '@infra/pluginManager/renderer/hooks';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
@@ -140,7 +141,7 @@ export default function PlaylistImportSources({ close, type, onSelectPlugin }: P
                                   onClick={() => onSelectPlugin(p)}
                               >
                                   <ListPlus size={16} />
-                                  <span>{p.platform}</span>
+                                  <span>{getPlatformLabel(p.lxSourceKey || p.platform)}</span>
                               </button>
                           ))}
             </div>

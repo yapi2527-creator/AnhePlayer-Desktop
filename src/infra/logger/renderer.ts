@@ -16,7 +16,11 @@ interface IMod {
     clearLogs(): Promise<void>;
 }
 
-const mod = window[CONTEXT_BRIDGE_KEY as any] as unknown as IMod;
+// 桥接对象由入口的 autoInject 同步注册；生产包中本模块可能早于注册完成求值，
+// 因此不能在模块顶层缓存引用，必须每次调用时从 window 读取。
+function getMod(): IMod | undefined {
+    return window[CONTEXT_BRIDGE_KEY as any] as unknown as IMod | undefined;
+}
 
 /** 静态映射：避免每次调用做链式查找 */
 const consoleFnMap: Record<LogLevel, (...args: any[]) => void> = {
@@ -48,10 +52,14 @@ class Logger implements ILogger {
     }
 
     public readLogs(): Promise<IDiagnosticLogs> {
+        const mod = getMod();
+        if (!mod) return Promise.reject(new Error('诊断日志仅在桌面应用中可用'));
         return mod.readLogs();
     }
 
     public clearLogs(): Promise<void> {
+        const mod = getMod();
+        if (!mod) return Promise.reject(new Error('诊断日志仅在桌面应用中可用'));
         return mod.clearLogs();
     }
 
@@ -74,7 +82,7 @@ class Logger implements ILogger {
         };
 
         try {
-            mod.log(entry);
+            getMod()?.log(entry);
         } catch {
             // bridge 尚未就绪或通信失败，仅保留控制台输出
         }

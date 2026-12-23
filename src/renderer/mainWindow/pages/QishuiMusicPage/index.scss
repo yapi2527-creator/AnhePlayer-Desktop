@@ -1,11 +1,14 @@
 .p-qishui-music {
     display: flex;
     flex-direction: column;
-    gap: 20px;
     padding-top: var(--space-4);
 
     &__header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
         padding: 20px 24px;
+        margin-bottom: 20px;
         background:
             linear-gradient(135deg, rgba(255, 92, 138, 0.1) 0%, rgba(80, 180, 255, 0.04) 100%),
             var(--color-fill-card);
@@ -13,7 +16,85 @@
         border-radius: 12px;
     }
 
-    &__brand {
+    &__user {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+    }
+
+    &__avatar {
+        width: 56px;
+        height: 56px;
+        border-radius: 50%;
+        border: 2px solid rgba(255, 92, 138, 0.3);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+        background-color: var(--color-fill-base);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--color-text-secondary);
+        overflow: hidden;
+
+        img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+    }
+
+    &__user-info {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    &__user-name-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    &__nickname {
+        font-size: 18px;
+        font-weight: 600;
+        color: var(--color-text-primary);
+    }
+
+    &__user-sub {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--color-text-secondary);
+    }
+
+    &__status-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12px;
+        color: #ff5c8a;
+        background-color: rgba(255, 92, 138, 0.12);
+        padding: 2px 8px;
+        border-radius: 10px;
+        font-weight: 500;
+        white-space: nowrap;
+    }
+
+    &__actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    &__unlogged {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+    }
+
+    &__unlogged-left {
         display: flex;
         align-items: center;
         gap: 16px;
@@ -29,55 +110,13 @@
         justify-content: center;
         color: #ffffff;
         box-shadow: 0 4px 16px rgba(255, 92, 138, 0.25);
+        flex: none;
     }
 
-    &__brand-text {
+    &__unlogged-text {
         display: flex;
         flex-direction: column;
         gap: 4px;
-
-        h2 {
-            margin: 0;
-            font-size: 18px;
-            font-weight: 600;
-            color: var(--color-text-primary);
-        }
-
-        p {
-            margin: 0;
-            font-size: 13px;
-            color: var(--color-text-secondary);
-        }
-    }
-
-    &__brand-title-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-    }
-
-    &__status-tag {
-        display: inline-flex;
-        align-items: center;
-        font-size: 12px;
-        color: #ff5c8a;
-        background-color: rgba(255, 92, 138, 0.12);
-        padding: 2px 8px;
-        border-radius: 10px;
-        font-weight: 500;
-    }
-
-    &__notice-card {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        padding: 48px 24px;
-        background-color: var(--color-fill-card);
-        border: 1px dashed var(--color-border-subtle);
-        border-radius: 12px;
-        text-align: center;
-        gap: 12px;
 
         h3 {
             margin: 0;
@@ -90,34 +129,37 @@
             margin: 0;
             font-size: 13px;
             color: var(--color-text-secondary);
-            max-width: 520px;
-            line-height: 1.7;
         }
     }
 
-    &__notice-hint {
-        color: var(--color-text-secondary);
-        opacity: 0.8;
-    }
-
-    &__search-card {
+    // ── 登录卡片 ──
+    &__login-card {
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        gap: 14px;
         padding: 24px;
+        max-width: 520px;
+        width: 100%;
+        margin: 0 auto;
         background-color: var(--color-fill-card);
         border: 1px solid var(--color-border-subtle);
         border-radius: 12px;
     }
 
-    &__search-text {
+    &__login-head {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+    }
+
+    &__login-title {
         display: flex;
         flex-direction: column;
         gap: 4px;
 
         h3 {
             margin: 0;
-            font-size: 15px;
+            font-size: 16px;
             font-weight: 600;
             color: var(--color-text-primary);
         }
@@ -129,21 +171,173 @@
         }
     }
 
-    &__search-form {
+    &__login-note {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.7;
+        color: var(--color-text-secondary);
+    }
+
+    &__qr-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    &__qr-box,
+    &__qr-placeholder {
         display: flex;
         align-items: center;
-        gap: 12px;
-        max-width: 640px;
+        justify-content: center;
+        flex-direction: column;
+        gap: 10px;
+        width: 220px;
+        height: 220px;
+        margin: 0 auto;
+        background-color: #ffffff;
+        border: 1px solid var(--color-border-subtle);
+        border-radius: 12px;
+        overflow: hidden;
+        color: var(--color-text-secondary);
+        font-size: 12px;
+    }
 
-        > :first-child {
+    &__qr-placeholder {
+        width: 100%;
+        height: 160px;
+        background-color: var(--color-fill-base);
+        color: var(--color-text-secondary);
+    }
+
+    &__qr-image,
+    &__qr-svg {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        padding: 10px;
+        box-sizing: border-box;
+    }
+
+    &__qr-error {
+        font-size: 12px;
+        color: #e5484d;
+        padding: 12px;
+        text-align: center;
+    }
+
+    &__qr-actions {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+
+        > button {
             flex: 1;
         }
     }
 
-    &__search-hint {
+    &__qr-hint {
         margin: 0;
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--color-text-secondary);
+        text-align: center;
+    }
+
+    &__login-status {
+        padding: 8px 12px;
+        border-radius: 8px;
+        background-color: var(--color-fill-base);
+        font-size: 13px;
+        color: var(--color-text-primary);
+        text-align: center;
+
+        &.is-error {
+            color: #e5484d;
+            background-color: rgba(229, 72, 77, 0.1);
+        }
+    }
+
+    &__secure-hint {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
         font-size: 12px;
         color: var(--color-text-secondary);
         opacity: 0.85;
+    }
+
+    // ── 歌单与详情 ──
+    &__toolbar {
+        margin-bottom: 8px;
+    }
+
+    &__detail-header {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 4px 0 16px;
+        border-bottom: 1px solid var(--color-border-subtle);
+        margin-bottom: 12px;
+    }
+
+    &__detail-title {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        min-width: 0;
+        font-size: 18px;
+        font-weight: 600;
+        color: var(--color-text-primary);
+
+        > span:first-child {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+    }
+
+    &__detail-count {
+        flex: none;
+        font-size: 12px;
+        font-weight: 400;
+        color: var(--color-text-secondary);
+    }
+
+    &__scope-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 16px;
+    }
+
+    &__scope-chips {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    &__scope-actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--color-text-secondary);
+    }
+
+    &__note {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 20px;
+        padding: 12px 16px;
+        background-color: var(--color-fill-card);
+        border: 1px solid var(--color-border-subtle);
+        border-radius: 10px;
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--color-text-secondary);
     }
 }

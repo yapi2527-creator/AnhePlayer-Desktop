@@ -39,6 +39,10 @@ export interface IDownloadTask {
     musicItemRaw: string | null;
     /** 错误信息 */
     error: string | null;
+    /** 指定的音源插件 hash（为空时使用默认音源） */
+    sourceHash?: string | null;
+    /** 是否为酷狗概念版经洛雪白名单转换的下载任务 */
+    kugouConcept?: boolean;
     /** 直链过期（401/403/410）后是否已自动重取址重试过一次，防止无限循环 */
     expiredRetry?: boolean;
     /** 创建时间 */
@@ -64,6 +68,8 @@ export interface IDownloadTaskRow {
     media_source: string | null;
     music_item_raw: string | null;
     error: string | null;
+    source_hash?: string | null;
+    kugou_concept?: boolean | number | null;
     created_at: number;
     updated_at: number;
 }
@@ -83,6 +89,16 @@ export interface IAddDownloadParams {
     musicItem: IMusic.IMusicItem | IMusicItemSlim;
     /** 指定音质，默认取 download.defaultQuality */
     quality?: IMusic.IQualityKey;
+    /** 指定音源插件 hash */
+    sourceHash?: string;
+    /** 酷狗概念版经洛雪白名单转换的下载任务 */
+    kugouConcept?: boolean;
+}
+
+/** 失败任务重新选择品质/音源后重试参数 */
+export interface IRetryDownloadOptions {
+    quality?: IMusic.IQualityKey;
+    sourceHash?: string;
 }
 
 /** 下载任务状态变更事件 */

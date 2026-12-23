@@ -1,6 +1,11 @@
 import { type HTMLAttributes, type ReactNode, useCallback, useState, useEffect } from 'react';
 import { cn } from '@common/cn';
 import defaultCover from '@assets/imgs/album-cover.jpg';
+import {
+    getCachedSubsonicArtwork,
+    isSubsonicCoverRef,
+    resolveSubsonicArtwork,
+} from '@infra/subsonic/renderer';
 import './index.scss';
 
 export type ArtworkSize = 'sm' | 'md' | 'lg' | 'xl' | 'auto';
@@ -28,10 +33,18 @@ const ARTWORK_SIZES: Record<ArtworkSize, number> = {
     auto: 0, // 由内容撑开，CSS 中设置 max-width: 100%
 };
 
+const SUBSONIC_COVER_SIZES: Record<ArtworkSize, number> = {
+    sm: 128,
+    md: 240,
+    lg: 320,
+    xl: 512,
+    auto: 300,
+};
+
 /**
  * Artwork — 原子组件
  *
- * 正方形封面容器，支持占位、hover overlay。
+ * 正方形封面容器，支持占位、hover overlay 与音乐服务器封面按需懒加载。
  * 加载失败时自动回退到默认封面图。
  */
 export function Artwork({
@@ -46,12 +59,40 @@ export function Artwork({
     ...rest
 }: ArtworkProps) {
     const dimension = ARTWORK_SIZES[size] || '100%';
+    const coverSize = SUBSONIC_COVER_SIZES[size];
+    const isSubsonic = isSubsonicCoverRef(src);
+    const cachedSubsonic = isSubsonic ? getCachedSubsonicArtwork(src, coverSize) : undefined;
+    const [resolvedSubsonic, setResolvedSubsonic] = useState<{
+        src: string;
+        coverSize: number;
+        url?: string;
+    } | null>(() =>
+        isSubsonic && src && cachedSubsonic ? { src, coverSize, url: cachedSubsonic } : null,
+    );
     const [imgError, setImgError] = useState(false);
 
-    // src 变更时重置错误状态
+    // 音乐服务器封面随组件可见性按需拉取，滚出视口或切页时取消未开始的排队请求
     useEffect(() => {
         setImgError(false);
-    }, [src]);
+        if (!isSubsonic || !src) {
+            setResolvedSubsonic(null);
+            return;
+        }
+        const cached = getCachedSubsonicArtwork(src, coverSize);
+        if (cached) {
+            setResolvedSubsonic({ src, coverSize, url: cached });
+            return;
+        }
+        const controller = new AbortController();
+        void resolveSubsonicArtwork(src, { size: coverSize, signal: controller.signal }).then(
+            (url) => {
+                if (!controller.signal.aborted) {
+                    setResolvedSubsonic({ src, coverSize, url });
+                }
+            },
+        );
+        return () => controller.abort();
+    }, [src, isSubsonic, coverSize]);
 
     const handleImgError = useCallback(() => {
         setImgError(true);
@@ -59,8 +100,13 @@ export function Artwork({
 
     const classNames = cn('artwork', `artwork--${rounded}`, className);
 
-    // 实际显示的图片源：原始 src 加载失败时回退到默认封面
-    const displaySrc = src && !imgError ? src : undefined;
+    // 实际显示的图片源：音乐服务器封面先走缓存/异步解析，仅接受与当前 src 匹配的结果避免复用闪图
+    const matchedSubsonic =
+        resolvedSubsonic && resolvedSubsonic.src === src && resolvedSubsonic.coverSize === coverSize
+            ? resolvedSubsonic.url
+            : undefined;
+    const effectiveSrc = isSubsonic ? (cachedSubsonic ?? matchedSubsonic) : src;
+    const displaySrc = effectiveSrc && !imgError ? effectiveSrc : undefined;
 
     return (
         <div

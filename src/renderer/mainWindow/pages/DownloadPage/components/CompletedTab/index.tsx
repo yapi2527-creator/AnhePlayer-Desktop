@@ -7,20 +7,41 @@ import {
     type MouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download } from 'lucide-react';
+import { Download, ListX } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
 import appConfig from '@infra/appConfig/renderer';
 import musicSheet, { useCurrentMusicList, useIsLoadingSheet } from '@infra/musicSheet/renderer';
 import { DOWNLOADED_SHEET_ID } from '@infra/musicSheet/common/constant';
+import downloadManager, { useMusicDownloaded } from '@infra/downloadManager/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
-import { SongTable, type RowInteractionDetail } from '../../../../components/business/SongTable';
+import {
+    SongTable,
+    type RowInteractionDetail,
+    type SongTableExtraColumn,
+} from '../../../../components/business/SongTable';
 import { FavoriteButton } from '../../../../components/business/FavoriteButton';
 import { DownloadButton } from '../../../../components/business/DownloadButton';
 import { SongToolbar } from '../../../../components/ui/SongToolbar';
+import { Button } from '../../../../components/ui/Button';
 import { ListFooter } from '../../../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../../../components/ui/StatusPlaceholder';
 import { showContextMenu } from '../../../../components/ui/ContextMenu/contextMenuManager';
+import { showModal } from '../../../../components/ui/Modal/modalManager';
+import { showToast } from '../../../../components/ui/Toast';
 import './index.scss';
+
+/** 已下载歌曲的下载品质单元格 */
+function DownloadedQualityCell({ item }: { item: IMusic.IMusicItemBase }) {
+    const { t } = useTranslation();
+    const downloaded = useMusicDownloaded(item);
+    const quality = downloaded?.quality;
+
+    return (
+        <span className="p-download__quality-badge">
+            {quality ? t(`quality.${quality}_name`) : '-'}
+        </span>
+    );
+}
 
 /**
  * CompletedTab — 已完成 Tab
@@ -37,6 +58,7 @@ export function CompletedTab() {
     const deferredSearchValue = useDeferredValue(searchValue);
 
     const [loadError, setLoadError] = useState(false);
+    const [isClearing, setIsClearing] = useState(false);
 
     useEffect(() => {
         let aborted = false;
@@ -73,7 +95,48 @@ export function CompletedTab() {
         });
     }, [filteredList]);
 
+    const handleClearRecords = useCallback(() => {
+        if (isLoading || loadError || isClearing || musicList.length === 0) return;
+
+        // 清空范围始终取完整列表，搜索过滤不缩小待删除的记录范围。
+        const records = [...musicList];
+        showModal('ConfirmModal', {
+            title: t('download.clear_records'),
+            message: t('download.clear_records_confirm', { count: records.length }),
+            description: t('download.clear_records_description'),
+            confirmText: t('download.clear_records'),
+            confirmDanger: true,
+            onConfirm: async () => {
+                setIsClearing(true);
+                try {
+                    for (const item of records) {
+                        await downloadManager.removeDownload(item.platform, String(item.id), false);
+                    }
+                    setSearchValue('');
+                    showToast(t('download.records_cleared'));
+                } catch (error) {
+                    showToast(t('download.clear_records_failed'), { type: 'warn' });
+                    throw error;
+                } finally {
+                    setIsClearing(false);
+                }
+            },
+        });
+    }, [isLoading, loadError, isClearing, musicList, t]);
+
     const isSearching = deferredSearchValue.trim().length > 0;
+
+    const extraColumns = useMemo<SongTableExtraColumn[]>(
+        () => [
+            {
+                id: 'download-quality',
+                header: t('download.col_quality'),
+                width: 88,
+                render: (item) => <DownloadedQualityCell item={item} />,
+            },
+        ],
+        [t],
+    );
 
     const handleRowDoubleClick = useCallback(
         ({ item }: RowInteractionDetail) => {
@@ -130,10 +193,20 @@ export function CompletedTab() {
                 <SongToolbar
                     searchPlaceholder={t('download.search_placeholder')}
                     searchValue={searchValue}
-                    disabled={isEmpty}
+                    disabled={isEmpty || isClearing}
                     onSearchChange={setSearchValue}
                     onPlayAll={handlePlayAll}
-                />
+                >
+                    <Button
+                        variant="secondary"
+                        icon={<ListX size={16} />}
+                        disabled={isLoading || loadError || musicList.length === 0}
+                        loading={isClearing}
+                        onClick={handleClearRecords}
+                    >
+                        {t('download.clear_records')}
+                    </Button>
+                </SongToolbar>
             </div>
 
             {isEmpty ? (
@@ -156,6 +229,7 @@ export function CompletedTab() {
                             <DownloadButton musicItem={item} size="sm" />
                         </>
                     )}
+                    extraColumns={extraColumns}
                     onRowDoubleClick={handleRowDoubleClick}
                     onRowContextMenu={handleRowContextMenu}
                 />

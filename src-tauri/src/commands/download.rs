@@ -13,19 +13,62 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{
-    HeaderName, HeaderValue, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE, RANGE,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE,
+    CONTENT_TYPE, RANGE, USER_AGENT,
 };
 use serde::Serialize;
 use tauri::Emitter;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 
 use super::network;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_TRANSPORT_RETRIES: usize = 2;
+const TRANSPORT_RETRY_DELAY: Duration = Duration::from_millis(300);
+const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+struct CachedDownloadClient {
+    settings: network::ProxySettings,
+    client: reqwest::Client,
+}
+
+static DOWNLOAD_CLIENT: Mutex<Option<CachedDownloadClient>> = Mutex::new(None);
+
+/// 取消信号：原子标志配合 Notify，既可在任意检查点快速返回，也能即时唤醒等待中的流读取。
+#[derive(Default)]
+pub struct CancelSignal {
+    flag: AtomicBool,
+    notify: Notify,
+}
+
+impl CancelSignal {
+    pub fn new(cancelled: bool) -> Self {
+        Self {
+            flag: AtomicBool::new(cancelled),
+            notify: Notify::new(),
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
+    }
+}
 
 /// 活跃下载的取消标志表
 #[derive(Default)]
-pub struct DownloadCancelState(pub Mutex<HashMap<String, Arc<AtomicBool>>>);
+pub struct DownloadCancelState(pub Mutex<HashMap<String, Arc<CancelSignal>>>);
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -62,12 +105,15 @@ struct DownloadPlan {
 enum AttemptFailure {
     Fatal(String),
     InvalidBreakpoint(String),
+    Transport(String),
 }
 
 impl AttemptFailure {
     fn into_message(self) -> String {
         match self {
-            Self::Fatal(message) | Self::InvalidBreakpoint(message) => message,
+            Self::Fatal(message) | Self::InvalidBreakpoint(message) | Self::Transport(message) => {
+                message
+            }
         }
     }
 }
@@ -82,7 +128,7 @@ pub async fn download_file(
     headers: Option<HashMap<String, String>>,
     resume: Option<bool>,
 ) -> Result<DownloadFileResult, String> {
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::new(CancelSignal::default());
     {
         let mut map = state.0.lock().map_err(|e| e.to_string())?;
         map.insert(task_id.clone(), cancel.clone());
@@ -111,11 +157,39 @@ pub fn download_cancel(
     task_id: String,
 ) -> Result<(), String> {
     if let Ok(map) = state.0.lock() {
-        if let Some(flag) = map.get(&task_id) {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(signal) = map.get(&task_id) {
+            signal.cancel();
         }
     }
     Ok(())
+}
+
+fn cached_download_client() -> Result<reqwest::Client, String> {
+    let settings = network::read_settings();
+    let mut cache = DOWNLOAD_CLIENT.lock().map_err(|e| e.to_string())?;
+    if cache
+        .as_ref()
+        .map_or(true, |entry| entry.settings != settings)
+    {
+        let client = network::apply(
+            // 禁止透明解压隐藏响应编码，断点和响应头必须使用同一套字节坐标。
+            reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .read_timeout(READ_TIMEOUT)
+                .no_gzip()
+                .no_brotli()
+                .no_deflate()
+                .no_zstd(),
+            &settings,
+        )
+        .build()
+        .map_err(|e| e.to_string())?;
+        *cache = Some(CachedDownloadClient { settings, client });
+    }
+    cache
+        .as_ref()
+        .map(|entry| entry.client.clone())
+        .ok_or_else(|| "download client unavailable".to_string())
 }
 
 async fn download_inner(
@@ -125,23 +199,11 @@ async fn download_inner(
     path: &str,
     headers: Option<HashMap<String, String>>,
     resume: bool,
-    cancel: &Arc<AtomicBool>,
+    cancel: &CancelSignal,
 ) -> Result<DownloadFileResult, String> {
-    let settings = network::read_settings();
-    let client = network::apply(
-        // 禁止透明解压隐藏响应编码，断点和响应头必须使用同一套字节坐标。
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd(),
-        &settings,
-    )
-    .build()
-    .map_err(|e| e.to_string())?;
+    let client = cached_download_client()?;
 
-    download_to_path(
+    download_to_path_with_signal(
         &client,
         task_id,
         url,
@@ -156,6 +218,19 @@ async fn download_inner(
     .await
 }
 
+async fn wait_retry_delay(cancel: &CancelSignal, duration: Duration) -> bool {
+    let notified = cancel.notified();
+    if cancel.is_cancelled() {
+        return false;
+    }
+    tokio::select! {
+        biased;
+        _ = notified => false,
+        _ = tokio::time::sleep(duration) => !cancel.is_cancelled(),
+    }
+}
+
+#[cfg(test)]
 async fn download_to_path<F>(
     client: &reqwest::Client,
     task_id: &str,
@@ -164,26 +239,56 @@ async fn download_to_path<F>(
     headers: Option<&HashMap<String, String>>,
     resume: bool,
     cancel: &Arc<AtomicBool>,
+    emit_progress: F,
+) -> Result<DownloadFileResult, String>
+where
+    F: FnMut(ProgressPayload),
+{
+    let signal = CancelSignal::new(cancel.load(Ordering::Relaxed));
+    download_to_path_with_signal(
+        client,
+        task_id,
+        url,
+        path,
+        headers,
+        resume,
+        &signal,
+        emit_progress,
+    )
+    .await
+}
+
+async fn download_to_path_with_signal<F>(
+    client: &reqwest::Client,
+    task_id: &str,
+    url: &str,
+    path: &str,
+    headers: Option<&HashMap<String, String>>,
+    resume: bool,
+    cancel: &CancelSignal,
     mut emit_progress: F,
 ) -> Result<DownloadFileResult, String>
 where
     F: FnMut(ProgressPayload),
 {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("cancelled".to_string());
-    }
+    let mut transport_retries = 0usize;
+    let mut breakpoint_fallen_back = false;
 
-    // 断点续传：以已有临时文件的实际大小为准
-    let existing = if resume {
-        match tokio::fs::metadata(path).await {
-            Ok(meta) if meta.is_file() => meta.len(),
-            _ => 0,
+    loop {
+        if cancel.is_cancelled() {
+            return Err("cancelled".to_string());
         }
-    } else {
-        0
-    };
 
-    if existing > 0 {
+        // 断点续传：以已有临时文件的实际大小为准
+        let existing = if resume && !breakpoint_fallen_back {
+            match tokio::fs::metadata(path).await {
+                Ok(meta) if meta.is_file() => meta.len(),
+                _ => 0,
+            }
+        } else {
+            0
+        };
+
         match download_once(
             client,
             task_id,
@@ -197,39 +302,33 @@ where
         .await
         {
             Ok(result) => return Ok(result),
-            Err(AttemptFailure::InvalidBreakpoint(_)) => {
+            Err(AttemptFailure::InvalidBreakpoint(message)) => {
+                if breakpoint_fallen_back {
+                    return Err(message);
+                }
                 log::warn!("[download] resume breakpoint rejected; falling back to full request");
                 // 不可信断点不能留给下一次 resume，否则污染会持续传递。
                 discard_breakpoint(path).await?;
-                return download_once(
-                    client,
-                    task_id,
-                    url,
-                    path,
-                    headers,
-                    0,
-                    cancel,
-                    &mut emit_progress,
-                )
-                .await
-                .map_err(AttemptFailure::into_message);
+                breakpoint_fallen_back = true;
             }
-            Err(AttemptFailure::Fatal(message)) => return Err(message),
+            Err(AttemptFailure::Transport(message))
+                if resume && transport_retries < MAX_TRANSPORT_RETRIES =>
+            {
+                transport_retries += 1;
+                log::warn!(
+                    "[download] transport interrupted ({}); retrying via resume ({}/{})",
+                    message,
+                    transport_retries,
+                    MAX_TRANSPORT_RETRIES
+                );
+                if !wait_retry_delay(cancel, TRANSPORT_RETRY_DELAY).await {
+                    return Err("cancelled".to_string());
+                }
+                breakpoint_fallen_back = false;
+            }
+            Err(err) => return Err(err.into_message()),
         }
     }
-
-    download_once(
-        client,
-        task_id,
-        url,
-        path,
-        headers,
-        0,
-        cancel,
-        &mut emit_progress,
-    )
-    .await
-    .map_err(AttemptFailure::into_message)
 }
 
 async fn download_once<F>(
@@ -239,21 +338,28 @@ async fn download_once<F>(
     path: &str,
     headers: Option<&HashMap<String, String>>,
     resume_from: u64,
-    cancel: &Arc<AtomicBool>,
+    cancel: &CancelSignal,
     emit_progress: &mut F,
 ) -> Result<DownloadFileResult, AttemptFailure>
 where
     F: FnMut(ProgressPayload),
 {
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.is_cancelled() {
         return Err(AttemptFailure::Fatal("cancelled".to_string()));
     }
     let request = build_request(client, url, headers, resume_from);
-    let mut response = request
-        .send()
-        .await
-        .map_err(|err| AttemptFailure::Fatal(err.to_string()))?;
-    if cancel.load(Ordering::Relaxed) {
+    let send_notified = cancel.notified();
+    if cancel.is_cancelled() {
+        return Err(AttemptFailure::Fatal("cancelled".to_string()));
+    }
+    let mut response = tokio::select! {
+        biased;
+        _ = send_notified => {
+            return Err(AttemptFailure::Fatal("cancelled".to_string()));
+        }
+        result = request.send() => result.map_err(|err| AttemptFailure::Transport(err.to_string()))?,
+    };
+    if cancel.is_cancelled() {
         return Err(AttemptFailure::Fatal("cancelled".to_string()));
     }
     let status_code = response.status().as_u16();
@@ -331,7 +437,7 @@ where
         }
     }
 
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.is_cancelled() {
         return Err(AttemptFailure::Fatal("cancelled".to_string()));
     }
 
@@ -346,7 +452,7 @@ where
         .await
         .map_err(|e| AttemptFailure::Fatal(e.to_string()))?;
 
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.is_cancelled() {
         drop(file);
         return Err(AttemptFailure::Fatal("cancelled".to_string()));
     }
@@ -370,7 +476,7 @@ where
         file.set_len(0)
             .await
             .map_err(|e| AttemptFailure::Fatal(e.to_string()))?;
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.is_cancelled() {
             drop(file);
             return Err(AttemptFailure::Fatal("cancelled".to_string()));
         }
@@ -391,21 +497,20 @@ where
     let mut speed = 0f64;
 
     loop {
-        if cancel.load(Ordering::Relaxed) {
+        let chunk_notified = cancel.notified();
+        if cancel.is_cancelled() {
             let _ = file.flush().await;
             return Err(AttemptFailure::Fatal("cancelled".to_string()));
         }
 
-        // 500ms 心跳与数据竞争：既保证取消及时生效，也避免读阻塞时无法取消
+        // Notify 取消竞争：既可即时中断等待，也不再每 500ms 取消重建 chunk() future。
         let chunk_result = tokio::select! {
-            result = response.chunk() => result,
-            _ = tokio::time::sleep(PROGRESS_INTERVAL) => {
-                if cancel.load(Ordering::Relaxed) {
-                    let _ = file.flush().await;
-                    return Err(AttemptFailure::Fatal("cancelled".to_string()));
-                }
-                continue;
+            biased;
+            _ = chunk_notified => {
+                let _ = file.flush().await;
+                return Err(AttemptFailure::Fatal("cancelled".to_string()));
             }
+            result = response.chunk() => result,
         };
 
         match chunk_result {
@@ -459,7 +564,7 @@ where
                         "incomplete body: {message}"
                     )));
                 }
-                return Err(AttemptFailure::Fatal(message));
+                return Err(AttemptFailure::Transport(message));
             }
         }
     }
@@ -478,9 +583,10 @@ where
         if let Some(expected_body) = plan.expected_body {
             if received_body > expected_body {
                 let _ = tokio::fs::remove_file(path).await;
+                return Err(AttemptFailure::Fatal(reason));
             }
         }
-        return Err(AttemptFailure::Fatal(reason));
+        return Err(AttemptFailure::Transport(reason));
     }
 
     Ok(DownloadFileResult {
@@ -496,7 +602,7 @@ fn build_request(
     headers: Option<&HashMap<String, String>>,
     range_start: u64,
 ) -> reqwest::RequestBuilder {
-    let mut request = client.get(url);
+    let mut header_map = HeaderMap::new();
     if let Some(headers) = headers {
         for (key, value) in headers {
             let Ok(name) = HeaderName::from_bytes(key.as_bytes()) else {
@@ -509,15 +615,24 @@ fn build_request(
             let Ok(value) = HeaderValue::from_str(value) else {
                 continue;
             };
-            request = request.header(name, value);
+            // 使用 HeaderMap::insert 对大小写不同的同名头去重（如 user-agent vs User-Agent）。
+            header_map.insert(name, value);
         }
     }
+    if !header_map.contains_key(USER_AGENT) {
+        header_map.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_USER_AGENT));
+    }
+    if !header_map.contains_key(ACCEPT) {
+        header_map.insert(ACCEPT, HeaderValue::from_static("*/*"));
+    }
     if range_start > 0 {
-        request = request.header(RANGE, format!("bytes={}-", range_start));
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes={}-", range_start)) {
+            header_map.insert(RANGE, value);
+        }
     }
     // 续传必须拿到原始字节，不能让中间层把 206 压成压缩流。
-    request = request.header(ACCEPT_ENCODING, "identity");
-    request
+    header_map.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    client.get(url).headers(header_map)
 }
 
 fn parse_content_range(value: &str) -> Option<ContentRange> {
@@ -762,6 +877,8 @@ mod tests {
         url: String,
         requests: Arc<Mutex<Vec<Option<String>>>>,
         accept_encodings: Arc<Mutex<Vec<Option<String>>>>,
+        user_agents: Arc<Mutex<Vec<Vec<String>>>>,
+        accepts: Arc<Mutex<Vec<Option<String>>>>,
         stop: Arc<AtomicBool>,
         server: Arc<tiny_http::Server>,
         handle: Option<thread::JoinHandle<()>>,
@@ -774,12 +891,16 @@ mod tests {
             let url = format!("http://127.0.0.1:{}/file", port);
             let requests = Arc::new(Mutex::new(Vec::new()));
             let accept_encodings = Arc::new(Mutex::new(Vec::new()));
+            let user_agents = Arc::new(Mutex::new(Vec::new()));
+            let accepts = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
             let replies = Arc::new(Mutex::new(VecDeque::from(replies)));
 
             let thread_server = server.clone();
             let thread_requests = requests.clone();
             let thread_accept_encodings = accept_encodings.clone();
+            let thread_user_agents = user_agents.clone();
+            let thread_accepts = accepts.clone();
             let thread_stop = stop.clone();
             let thread_replies = replies.clone();
             let handle = thread::spawn(move || {
@@ -803,6 +924,19 @@ mod tests {
                         .lock()
                         .unwrap()
                         .push(accept_encoding);
+                    let ua_values = request
+                        .headers()
+                        .iter()
+                        .filter(|header| header.field.equiv("User-Agent"))
+                        .map(|header| header.value.as_str().to_string())
+                        .collect::<Vec<_>>();
+                    thread_user_agents.lock().unwrap().push(ua_values);
+                    let accept = request
+                        .headers()
+                        .iter()
+                        .find(|header| header.field.equiv("Accept"))
+                        .map(|header| header.value.as_str().to_string());
+                    thread_accepts.lock().unwrap().push(accept);
 
                     let reply = thread_replies
                         .lock()
@@ -832,6 +966,8 @@ mod tests {
                 url,
                 requests,
                 accept_encodings,
+                user_agents,
+                accepts,
                 stop,
                 server,
                 handle: Some(handle),
@@ -844,6 +980,14 @@ mod tests {
 
         fn accept_encodings(&self) -> Vec<Option<String>> {
             self.accept_encodings.lock().unwrap().clone()
+        }
+
+        fn user_agents(&self) -> Vec<Vec<String>> {
+            self.user_agents.lock().unwrap().clone()
+        }
+
+        fn accepts(&self) -> Vec<Option<String>> {
+            self.accepts.lock().unwrap().clone()
         }
     }
 
@@ -1288,5 +1432,76 @@ mod tests {
 
         assert_eq!(error, "cancelled");
         assert_eq!(file.bytes(), b"hello".to_vec());
+    }
+
+    #[tokio::test]
+    async fn injects_default_user_agent_and_deduplicates_case_headers() {
+        let file = TestFile::new("default-headers", None);
+        let server = MockServer::new(vec![
+            MockReply::new(200, &[], b"hello"),
+            MockReply::new(200, &[], b"world"),
+        ]);
+
+        let first = run_download(
+            &server,
+            &file,
+            None,
+            false,
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.downloaded_bytes, 5);
+
+        let mut custom = HashMap::new();
+        custom.insert("user-agent".to_string(), "CustomAgent/1.0".to_string());
+        custom.insert("User-Agent".to_string(), "CustomAgent/1.0".to_string());
+        let second = run_download(
+            &server,
+            &file,
+            Some(&custom),
+            false,
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.downloaded_bytes, 5);
+
+        let uas = server.user_agents();
+        assert_eq!(uas[0], vec![DEFAULT_USER_AGENT.to_string()]);
+        assert_eq!(uas[1], vec!["CustomAgent/1.0".to_string()]);
+        assert_eq!(
+            server.accepts(),
+            vec![Some("*/*".to_string()), Some("*/*".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn truncated_initial_stream_resumes_automatically() {
+        let file = TestFile::new("auto-resume", None);
+        let truncated = MockReply {
+            status: 200,
+            headers: Vec::new(),
+            body: b"hello".to_vec(),
+            content_length: Some(11),
+        };
+        let server = MockServer::new(vec![
+            truncated,
+            MockReply::new(206, &[("Content-Range", "bytes 5-10/11")], b" world"),
+        ]);
+
+        let result = run_download(
+            &server,
+            &file,
+            None,
+            true,
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.downloaded_bytes, 11);
+        assert_eq!(file.bytes(), b"hello world".to_vec());
+        assert_eq!(server.requests(), vec![None, Some("bytes=5-".to_string())]);
     }
 }

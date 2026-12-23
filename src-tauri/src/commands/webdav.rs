@@ -7,7 +7,11 @@
 
 use std::time::Duration;
 
+use futures_util::StreamExt;
+
 use super::network;
+
+const MAX_WEBDAV_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// 按当前配置构建客户端；构建失败时退回直连，避免备份通道被代理配置拖垮
 fn client() -> reqwest::Client {
@@ -115,6 +119,21 @@ pub async fn webdav_get(
         return Err(format!("WebDAV GET failed: HTTP {}", code));
     }
 
-    let text = response.text().await.map_err(|e| e.to_string())?;
+    if response
+        .content_length()
+        .is_some_and(|len| len as usize > MAX_WEBDAV_FILE_BYTES)
+    {
+        return Err("WebDAV 文件超过大小限制".to_string());
+    }
+    let mut data = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if data.len() + chunk.len() > MAX_WEBDAV_FILE_BYTES {
+            return Err("WebDAV 文件超过大小限制".to_string());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(data).map_err(|_| "WebDAV 文件不是有效的 UTF-8".to_string())?;
     Ok(Some(text))
 }

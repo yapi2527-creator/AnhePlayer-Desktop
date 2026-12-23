@@ -23,6 +23,7 @@ pub struct HttpOptions {
     pub form_data: Option<BTreeMap<String, serde_json::Value>>,
     pub binary: Option<Vec<u8>>,
     pub response_type: Option<String>,
+    pub follow_redirects: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,11 +40,12 @@ struct HttpClients {
     settings: network::ProxySettings,
     request: reqwest::Client,
     probe: reqwest::Client,
+    direct: reqwest::Client,
 }
 
 static HTTP_CLIENTS: Mutex<Option<HttpClients>> = Mutex::new(None);
 
-fn cached_http_client(probe: bool) -> Result<reqwest::Client, &'static str> {
+fn cached_clients() -> Result<HttpClients, &'static str> {
     // 每次读取当前应用策略，只保留一套代理配置的连接池。证书使用系统信任链校验。
     let mut cache = HTTP_CLIENTS.lock().map_err(|_| "client-unavailable")?;
     let settings = network::read_settings();
@@ -51,24 +53,41 @@ fn cached_http_client(probe: bool) -> Result<reqwest::Client, &'static str> {
         .as_ref()
         .map_or(true, |entry| entry.settings != settings)
     {
-        let build = |redirects| {
-            network::apply(
-                reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(redirects)),
-                &settings,
-            )
-            .build()
-            .map_err(|_| "client-unavailable")
+        let build = |policy| {
+            network::apply(reqwest::Client::builder().redirect(policy), &settings)
+                .build()
+                .map_err(|_| "client-unavailable")
         };
-        let request = build(10)?;
-        let probe = build(5)?;
+        let request = build(reqwest::redirect::Policy::limited(10))?;
+        let probe = build(reqwest::redirect::Policy::limited(5))?;
+        let direct = build(reqwest::redirect::Policy::none())?;
         *cache = Some(HttpClients {
             settings,
             request,
             probe,
+            direct,
         });
     }
-    let entry = cache.as_ref().ok_or("client-unavailable")?;
-    Ok(if probe { &entry.probe } else { &entry.request }.clone())
+    Ok(HttpClients {
+        settings: cache.as_ref().ok_or("client-unavailable")?.settings.clone(),
+        request: cache.as_ref().ok_or("client-unavailable")?.request.clone(),
+        probe: cache.as_ref().ok_or("client-unavailable")?.probe.clone(),
+        direct: cache.as_ref().ok_or("client-unavailable")?.direct.clone(),
+    })
+}
+
+fn cached_http_client(
+    probe: bool,
+    follow_redirects: bool,
+) -> Result<reqwest::Client, &'static str> {
+    let entry = cached_clients()?;
+    Ok(if !follow_redirects {
+        entry.direct
+    } else if probe {
+        entry.probe
+    } else {
+        entry.request
+    })
 }
 
 fn request_timeout(timeout: Option<u64>, default: u64, max: u64) -> Duration {
@@ -215,7 +234,7 @@ async fn perform_http_request(
 ) -> Result<HttpResponsePayload, &'static str> {
     let method = parse_http_method(options.method.as_deref())?;
     let url = parse_http_url(&url)?;
-    let client = cached_http_client(false)?;
+    let client = cached_http_client(false, options.follow_redirects != Some(false))?;
     let mut headers = request_headers(options.headers);
     if options.form_data.is_some() {
         // 由 reqwest 生成与实际分隔符一致的 multipart Content-Type。
@@ -521,7 +540,7 @@ pub async fn probe_media_url(
         reqwest::header::RANGE,
         HeaderValue::from_static("bytes=0-2047"),
     );
-    let resp = cached_http_client(true)?
+    let resp = cached_http_client(true, true)?
         .get(url)
         .headers(headers)
         .timeout(request_timeout(timeout, 12_000, 12_000))

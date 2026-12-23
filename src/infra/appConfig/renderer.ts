@@ -88,6 +88,8 @@ class AppConfig {
         mod.setConfig({
             'customize.hiddenNavItems': config['customize.hiddenNavItems'],
             'customize.hiddenNavDefaultsApplied': true,
+            'customize.hiddenKugouNavApplied': true,
+            'customize.hiddenQishuiNavApplied': true,
         });
     }
 }

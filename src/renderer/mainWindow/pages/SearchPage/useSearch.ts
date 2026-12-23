@@ -7,29 +7,42 @@
  * - 自动处理：首页数据为空但未结束时自动拉取下一页
  *
  * 防腐设计：
- * - fetchPage 写入前检查 store 中的 query 是否仍匹配（C1/C2 防 stale 写入）
+ * - fetchPage 写入前检查搜索代际、当前关键词与请求令牌（防止新关键词/重试被迟到响应覆盖）
  * - autoContinue 仅追踪本轮新增数据量而非累积量（M1 修复）
  */
 
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
 import { RequestStatus } from '@common/constant';
 import pluginManager from '@infra/pluginManager/renderer';
-import { type SearchMediaType, getPluginResult, setPluginResult } from './store';
+import {
+    type SearchMediaType,
+    getPluginResult,
+    setPluginResult,
+    getSearchGeneration,
+    nextSearchRequestToken,
+    isActiveSearchQuery,
+    isSearchRequestCurrent,
+} from './store';
 
 /** 最大自动续页次数（防止死循环） */
 const MAX_AUTO_CONTINUE = 3;
 
+/** 迟到响应统一返回值：不写 store，也不触发自动续页 */
+const STALE_RESULT = { success: false, isEnd: true, dataLen: 0 };
+
 /**
  * 执行一次搜索请求并写入 store。
  *
- * 写入前会校验 store 中该 slot 的 query 仍为当前 query，
- * 防止 stale 响应覆盖新搜索结果。
+ * 写入前会校验代际、当前关键词、slot 关键词与请求令牌，
+ * 防止迟到响应覆盖新关键词或新一次搜索。
  */
 async function fetchPage<T extends SearchMediaType>(
     query: string,
     page: number,
     type: T,
     pluginHash: string,
+    generation: number,
+    requestToken: number,
 ): Promise<{ success: boolean; isEnd: boolean; dataLen: number }> {
     try {
         const result = await pluginManager.callPluginMethod({
@@ -38,12 +51,13 @@ async function fetchPage<T extends SearchMediaType>(
             args: [query, page, type],
         });
 
-        // ── Stale guard：写入前确认 slot 的 query 没有被更新 ──
-        const current = getPluginResult(type, pluginHash);
-        if (current && current.query !== query) {
-            // 用户已切换关键词，丢弃本次结果
-            return { success: false, isEnd: true, dataLen: 0 };
+        // ── Stale guard：写入前确认关键词、代际与请求令牌均未变化 ──
+        if (!isSearchRequestCurrent(type, pluginHash, query, generation, requestToken)) {
+            return STALE_RESULT;
         }
+
+        const current = getPluginResult(type, pluginHash);
+        if (!current) return STALE_RESULT;
 
         const resData = (result?.data ?? []) as IMedia.SupportMediaItem[T][];
         const resIsEnd = result?.isEnd ?? true;
@@ -56,7 +70,7 @@ async function fetchPage<T extends SearchMediaType>(
             );
         }
 
-        const prevData = (current?.data ?? []) as IMedia.SupportMediaItem[T][];
+        const prevData = (current.data ?? []) as IMedia.SupportMediaItem[T][];
 
         setPluginResult(type, pluginHash, {
             query,
@@ -69,10 +83,9 @@ async function fetchPage<T extends SearchMediaType>(
 
         return { success: true, isEnd: resIsEnd, dataLen: resData.length };
     } catch (err) {
-        // Stale guard on error path too
-        const current = getPluginResult(type, pluginHash);
-        if (current && current.query !== query) {
-            return { success: false, isEnd: true, dataLen: 0 };
+        // 过期请求的失败同样不能写入当前快照
+        if (!isSearchRequestCurrent(type, pluginHash, query, generation, requestToken)) {
+            return STALE_RESULT;
         }
 
         console.error(`[useSearch] search failed: ${pluginHash} / ${type} / page ${page}`, err);
@@ -97,37 +110,47 @@ async function autoContinue<T extends SearchMediaType>(
     startPage: number,
     type: T,
     pluginHash: string,
+    generation: number,
+    requestToken: number,
 ): Promise<void> {
     let page = startPage;
     for (let i = 0; i < MAX_AUTO_CONTINUE; i++) {
         const prev = getPluginResult(type, pluginHash);
-        if (!prev || prev.isEnd || prev.query !== query) break;
+        if (
+            !prev ||
+            prev.isEnd ||
+            prev.query !== query ||
+            prev.requestToken !== requestToken ||
+            !isSearchRequestCurrent(type, pluginHash, query, generation, requestToken)
+        ) {
+            break;
+        }
 
         page += 1;
         setPluginResult(type, pluginHash, { status: RequestStatus.Pending });
 
-        const result = await fetchPage(query, page, type, pluginHash);
+        const result = await fetchPage(query, page, type, pluginHash, generation, requestToken);
         // 请求失败、到底、或获取到新数据 → 停止自动续页
         if (!result.success || result.isEnd || result.dataLen > 0) break;
     }
 }
 
 export function useSearch() {
-    // 用于取消过期请求的序列号
-    const seqRef = useRef(0);
-
     /**
      * 首次搜索：从第 1 页开始。
-     * 会自动 reset 该 slot 然后拉取。
+     * 会重置该 slot 并签发新的请求令牌，旧请求返回后会被 stale guard 丢弃。
      */
     const search = useCallback(async (query: string, type: SearchMediaType, pluginHash: string) => {
         if (!query.trim() || !pluginHash) return;
+        if (!isActiveSearchQuery(query)) return;
 
-        const seq = ++seqRef.current;
+        const generation = getSearchGeneration();
+        const requestToken = nextSearchRequestToken();
 
         // 初始化状态
         setPluginResult(type, pluginHash, {
             query,
+            requestToken,
             page: 1,
             isEnd: false,
             status: RequestStatus.Pending,
@@ -135,14 +158,11 @@ export function useSearch() {
             data: [],
         });
 
-        const result = await fetchPage(query, 1, type, pluginHash);
-
-        // 过期检查（双重保险：fetchPage 自身的 stale guard + 此处的 seq 检查）
-        if (seqRef.current !== seq) return;
+        const result = await fetchPage(query, 1, type, pluginHash, generation, requestToken);
 
         // 首页无数据且未到底 → 自动续页
         if (result.success && !result.isEnd && result.dataLen === 0) {
-            await autoContinue(query, 1, type, pluginHash);
+            await autoContinue(query, 1, type, pluginHash, generation, requestToken);
         }
     }, []);
 
@@ -155,15 +175,22 @@ export function useSearch() {
 
         const nextPage = prev.page + 1;
         const { query } = prev;
-        if (!query) return;
+        if (!query || !isActiveSearchQuery(query)) return;
 
-        setPluginResult(type, pluginHash, { status: RequestStatus.Pending });
+        const generation = getSearchGeneration();
+        const requestToken = nextSearchRequestToken();
 
-        const result = await fetchPage(query, nextPage, type, pluginHash);
+        setPluginResult(type, pluginHash, {
+            status: RequestStatus.Pending,
+            errorMessage: undefined,
+            requestToken,
+        });
+
+        const result = await fetchPage(query, nextPage, type, pluginHash, generation, requestToken);
 
         // 本页无数据且未到底 → 自动续页
         if (result.success && !result.isEnd && result.dataLen === 0) {
-            await autoContinue(query, nextPage, type, pluginHash);
+            await autoContinue(query, nextPage, type, pluginHash, generation, requestToken);
         }
     }, []);
 

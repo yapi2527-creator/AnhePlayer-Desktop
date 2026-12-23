@@ -91,6 +91,19 @@ function mapTrack(track: any): Record<string, any> {
     const durationMs = Number(base.duration_ms ?? 0);
     const duration = Number.isFinite(durationMs) && durationMs >= 0 ? durationMs / 1000 : 0;
     // 只保留歌曲目录信息，OpenSDK 返回的 player_info 等播放凭据不进入插件/持久化模型。
+    // 车机公共目录把 vid 与整曲音质档位放在 player_info 中，这里只摘出脚本需要的目录字段。
+    const playerInfo = track?.player_info;
+    const vid =
+        nonEmptyText(track?.vid) ||
+        nonEmptyText(track?.preview?.vid) ||
+        nonEmptyText(playerInfo?.vid) ||
+        nonEmptyText(playerInfo?.full?.vid) ||
+        nonEmptyText(playerInfo?.preview?.vid);
+    // 逐项清洗后再回退：顶层空数组或无效条目不能阻断 player_info 中的可用音质档位。
+    const bitRates =
+        sanitizeBitRates(track?.bit_rates) ??
+        sanitizeBitRates(playerInfo?.full?.bit_rates) ??
+        sanitizeBitRates(playerInfo?.preview?.bit_rates);
     return {
         id: base.id,
         name: base.name,
@@ -104,7 +117,31 @@ function mapTrack(track: any): Record<string, any> {
             .padStart(2, '0')}:${Math.floor(duration % 60)
             .toString()
             .padStart(2, '0')}`,
+        ...(vid ? { vid } : {}),
+        ...(bitRates ? { bit_rates: bitRates } : {}),
     };
+}
+
+function nonEmptyText(value: unknown): string {
+    return typeof value === 'string' && value.trim() ? value.trim() : '';
+}
+
+/** 音质档位只保留 br / size / quality 三个目录字段，不复制上游 URL 或 token。 */
+function sanitizeBitRates(entries: any): Array<Record<string, unknown>> | undefined {
+    if (!Array.isArray(entries)) return undefined;
+    const cleaned = entries
+        .map((entry: any) => {
+            if (!entry || typeof entry !== 'object') return null;
+            const out: Record<string, unknown> = {};
+            if (entry.br !== undefined) out.br = entry.br;
+            if (entry.size !== undefined) out.size = entry.size;
+            if (typeof entry.quality === 'string' && entry.quality) out.quality = entry.quality;
+            return Object.keys(out).length ? out : null;
+        })
+        .filter(
+            (entry: Record<string, unknown> | null): entry is Record<string, unknown> => !!entry,
+        );
+    return cleaned.length ? cleaned : undefined;
 }
 
 /** 官方公共目录搜索：匿名客户端令牌仅存于当前 Worker，不借用账号 Cookie 或固定设备凭据。 */

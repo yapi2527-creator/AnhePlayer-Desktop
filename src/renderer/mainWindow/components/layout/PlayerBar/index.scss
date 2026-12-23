@@ -280,19 +280,23 @@
     }
 
     &__popover--quality {
-        // 更宽的信息面板向按钮左侧展开，避免右侧工具区把它挤出窗口。
+        // 紧凑面板：280px 宽、圆角卡片，层次用底色与描边区分。
+        // 滚动放在内层容器，本体保持 overflow: visible，避免裁掉 ::before 隐形桥接区。
         left: auto;
         right: 0;
-        width: calc(var(--space-8) * 12);
+        width: 280px;
         max-width: calc(100vw - var(--space-8));
-        max-height: calc(100dvh - var(--size-player-h) - var(--space-8));
         align-items: stretch;
-        padding: var(--space-4);
-        gap: var(--space-3);
-        border-color: var(--color-border-default);
-        border-radius: var(--radius-modal);
-        background-color: var(--color-bg-base);
-        box-shadow: var(--shadow-lg);
+        padding: 0;
+        gap: 0;
+        border: 1px solid var(--color-border-subtle);
+        border-radius: 14px;
+        background-color: var(--color-bg-modal);
+        box-shadow:
+            var(--shadow-lg),
+            0 12px 32px rgb(0 0 0 / 18%);
+        font-size: var(--text-caption-size);
+        line-height: var(--text-caption-leading);
         transform: scale(0.96); // 短距离缩放，保持右侧锚点不漂移。
         transform-origin: bottom right;
 
@@ -305,51 +309,92 @@
         }
     }
 
+    &__quality-scroll {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--space-2);
+        min-height: 0;
+        // 减去 1px 描边 × 2，避免内层滚动区把气泡撑出视口。
+        max-height: calc(100dvh - var(--size-player-h) - var(--space-8) - 2px);
+        padding: 10px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        scrollbar-color: color-mix(in srgb, var(--color-text-primary) 18%, transparent) transparent;
+        border-radius: inherit;
+
+        // 极简细滚动条：透明轨道 + 圆角滑块，悬停时略微加深。
+        &::-webkit-scrollbar {
+            width: 4px;
+        }
+
+        &::-webkit-scrollbar-track {
+            background: transparent;
+        }
+
+        &::-webkit-scrollbar-thumb {
+            border-radius: var(--radius-pill);
+            background-color: color-mix(in srgb, var(--color-text-primary) 16%, transparent);
+
+            &:hover {
+                background-color: color-mix(in srgb, var(--color-text-primary) 30%, transparent);
+            }
+        }
+    }
+
     // ── 音质选项 ──
 
     &__quality-note {
         margin: 0;
         flex-shrink: 0;
         padding: var(--space-1) var(--space-2);
-        font-size: var(--text-caption-size);
-        line-height: var(--text-caption-leading);
+        font-size: var(--text-overline-size);
+        line-height: 1.5;
         color: var(--color-text-secondary);
         overflow-wrap: anywhere;
     }
 
     &__quality-summary {
         display: grid;
-        gap: var(--space-2);
+        gap: 6px;
         flex-shrink: 0;
-        padding: var(--space-3);
-        background-color: var(--color-bg-surface-raised);
-        border: 1px solid var(--color-border-default);
-        border-radius: var(--radius-card);
-        font-size: var(--text-label-size);
-        line-height: var(--text-label-leading);
+        padding: 10px 12px;
+        background:
+            linear-gradient(
+                135deg,
+                color-mix(in srgb, var(--color-fill-brand-muted) 55%, transparent),
+                transparent 65%
+            ),
+            var(--color-bg-surface-raised);
+        border: 1px solid var(--color-border-subtle);
+        border-radius: 10px;
+        font-size: var(--text-caption-size);
+        line-height: var(--text-caption-leading);
     }
 
     &__quality-summary-row {
         display: flex;
         align-items: baseline;
         justify-content: space-between;
-        gap: var(--space-3);
+        gap: var(--space-2);
 
         &--result {
-            padding-top: var(--space-2);
-            border-top: 1px dashed var(--color-border-default);
+            padding-top: 6px;
+            border-top: 1px dashed var(--color-border-subtle);
         }
     }
 
     &__quality-summary-label {
         flex-shrink: 0;
+        font-size: var(--text-overline-size);
         color: var(--color-text-secondary);
     }
 
     &__quality-summary-value {
         min-width: 0;
         color: var(--color-text-primary);
-        font-weight: var(--font-weight-medium);
+        font-weight: var(--font-weight-semibold);
         text-align: right;
         overflow-wrap: anywhere;
     }
@@ -358,24 +403,25 @@
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: var(--space-2);
-        font-size: var(--text-caption-size);
+        gap: var(--space-1-5);
+        font-size: var(--text-overline-size);
     }
 
     &__quality-verified {
         display: inline-flex;
         align-items: center;
-        gap: var(--space-1);
-        padding: var(--space-0-5) var(--space-1-5);
+        gap: 4px;
+        padding: 1px 6px;
         color: var(--color-text-brand);
         background-color: var(--color-fill-brand-muted);
-        border-radius: var(--radius-badge);
+        border-radius: var(--radius-pill);
+        font-weight: var(--font-weight-medium);
         white-space: nowrap;
     }
 
     &__quality-verified-dot {
-        width: var(--space-1-5);
-        height: var(--space-1-5);
+        width: 5px;
+        height: 5px;
         flex-shrink: 0;
         background-color: currentColor;
         border-radius: var(--radius-pill);
@@ -388,20 +434,16 @@
 
     &__quality-list {
         display: grid;
-        gap: var(--space-0-5);
+        gap: 2px;
         flex-shrink: 0;
     }
 
-    // 手动换源候选可能很多，只让列表滚动；滚动不能加在气泡本体上，否则会裁掉底部箭头
+    // 展示全部可用来源，不限制列表高度；超出视口时由气泡本体滚动。
     &__source-list {
         display: flex;
         flex-direction: column;
-        gap: var(--space-0-5);
+        gap: 2px;
         min-height: 0;
-        max-height: calc(var(--space-8) * 7);
-        overflow-y: auto;
-        overscroll-behavior: contain;
-        scrollbar-width: thin;
     }
 
     &__source-header {
@@ -410,66 +452,60 @@
         justify-content: space-between;
         gap: var(--space-2);
         flex-shrink: 0;
-        padding: var(--space-4) var(--space-1) 0;
+        margin-top: 2px;
+        padding: var(--space-2) 2px 0;
         border-top: 1px solid var(--color-border-subtle);
     }
 
     &__source-title {
         flex-shrink: 0;
-        font-size: var(--text-caption-size);
+        font-size: var(--text-overline-size);
+        font-weight: var(--font-weight-medium);
         color: var(--color-text-secondary);
     }
 
     &__source-package {
         min-width: 0;
-        padding: var(--space-0-5) var(--space-1-5);
-        border-radius: var(--radius-badge);
+        max-width: 60%;
+        padding: 1px 6px;
+        border-radius: var(--radius-pill);
         background-color: var(--color-fill-subtle);
         color: var(--color-text-secondary);
-        font-size: var(--text-overline-size);
+        font-size: var(--text-badge-size);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
     }
 
     &__source-status {
-        width: var(--space-2);
-        height: var(--space-2);
+        width: 6px;
+        height: 6px;
         flex-shrink: 0;
         border-radius: var(--radius-pill);
         background-color: var(--color-text-disabled);
-        box-shadow: 0 0 0 var(--space-0-5) var(--color-fill-subtle-hover);
+        box-shadow: 0 0 0 3px var(--color-fill-subtle-hover);
 
         &.is-available {
             background-color: var(--color-fill-brand);
-            box-shadow: 0 0 0 var(--space-0-5) var(--color-fill-brand-muted);
+            box-shadow: 0 0 0 3px var(--color-fill-brand-muted);
         }
 
         &.is-unavailable {
             background-color: var(--color-status-danger-fill);
-            box-shadow: 0 0 0 var(--space-0-5) var(--color-status-danger-border);
+            box-shadow: 0 0 0 3px var(--color-status-danger-border);
         }
     }
 
     &__source-details {
-        display: grid;
+        display: flex;
         flex: 1;
         min-width: 0;
-        gap: var(--space-0-5);
     }
 
     &__source-platform {
         color: inherit;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    &__source-script {
-        overflow: hidden;
-        color: var(--color-text-secondary);
-        font-size: var(--text-overline-size);
         font-weight: var(--font-weight-medium);
+        overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
     }
@@ -484,16 +520,16 @@
 
     &__source-version {
         color: var(--color-text-secondary);
-        font-size: var(--text-caption-size);
+        font-size: var(--text-badge-size);
         font-variant-numeric: tabular-nums;
     }
 
     &__source-cross {
         flex-shrink: 0;
-        padding: 0 var(--space-1);
-        border: 1px solid var(--color-border-default);
+        padding: 1px 5px;
         border-radius: var(--radius-badge);
-        font-size: var(--text-overline-size);
+        background-color: var(--color-fill-subtle);
+        font-size: var(--text-badge-size);
         font-weight: var(--font-weight-medium);
         color: var(--color-text-secondary);
         white-space: nowrap;
@@ -501,29 +537,39 @@
 
     &__quality-scope {
         display: flex;
-        gap: var(--space-0-5);
+        gap: 2px;
         flex-shrink: 0;
-        padding: var(--space-1);
+        padding: 3px;
         background-color: var(--color-bg-surface-raised);
-        border: 1px solid var(--color-border-default);
-        border-radius: var(--radius-card);
+        border: 1px solid var(--color-border-subtle);
+        border-radius: 9px;
     }
 
     &__quality-scope-btn {
         flex: 1;
-        padding: var(--space-2);
+        min-height: 26px;
+        padding: 0 var(--space-1);
         border: 0;
-        border-radius: var(--radius-control);
+        border-radius: 7px;
         background: transparent;
         color: var(--color-text-secondary);
-        font-size: var(--text-body-size);
-        line-height: var(--text-body-leading);
+        font-size: var(--text-caption-size);
+        line-height: var(--text-caption-leading);
         cursor: pointer;
+        transition:
+            color var(--duration-fast) var(--ease-standard),
+            background-color var(--duration-fast) var(--ease-standard),
+            box-shadow var(--duration-fast) var(--ease-standard);
+
+        &:hover {
+            color: var(--color-text-primary);
+        }
 
         &[aria-pressed='true'] {
-            background: var(--color-fill-subtle-hover);
+            background: var(--color-bg-base);
             color: var(--color-text-primary);
             font-weight: var(--font-weight-semibold);
+            box-shadow: 0 1px 3px rgb(0 0 0 / 14%);
         }
 
         &:focus-visible {
@@ -536,31 +582,31 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: var(--space-3);
+        gap: var(--space-2);
         flex-shrink: 0;
         width: 100%;
-        min-height: var(--space-10);
-        padding: 0 var(--space-3);
+        min-height: 30px;
+        padding: 5px 8px;
         border: none;
-        border-radius: var(--radius-control);
+        border-radius: 8px;
         background: transparent;
         color: var(--color-text-primary);
-        font-size: var(--text-body-size);
-        line-height: var(--text-body-leading);
+        font-size: var(--text-caption-size);
+        line-height: var(--text-caption-leading);
         text-align: start;
         cursor: pointer;
         transition:
             color var(--duration-fast) var(--ease-standard),
-            background-color var(--duration-fast) var(--ease-standard);
+            background-color var(--duration-fast) var(--ease-standard),
+            box-shadow var(--duration-fast) var(--ease-standard);
 
         &--source {
             height: auto;
-            padding-block: var(--space-2);
         }
 
         &--auto {
             // 与平台名称对齐，为状态圆点留出同样的宽度和间距。
-            padding-left: calc(var(--space-3) * 2 + var(--space-2));
+            padding-left: calc(var(--space-2) * 2 + var(--space-1-5));
         }
 
         &:hover {
@@ -575,11 +621,17 @@
         &.is-active {
             color: var(--color-text-brand);
             background-color: var(--color-fill-brand-muted);
+            box-shadow: inset 2px 0 0 var(--color-fill-brand);
         }
 
         &:disabled {
             cursor: default;
             opacity: var(--opacity-disabled);
+        }
+
+        &.is-pending {
+            color: var(--color-text-brand);
+            opacity: 1;
         }
 
         &:focus-visible {
@@ -592,8 +644,9 @@
 
     &__quality-option-label {
         display: flex;
-        align-items: baseline;
-        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        flex: 1;
         gap: var(--space-2);
         min-width: 0;
     }
@@ -603,22 +656,46 @@
     }
 
     &__quality-spec {
+        flex-shrink: 0;
+        padding: 1px 5px;
+        border-radius: var(--radius-badge);
+        background-color: var(--color-fill-subtle);
         color: var(--color-text-secondary);
-        font-size: var(--text-label-size);
+        font-size: var(--text-badge-size);
+        font-variant-numeric: tabular-nums;
 
         .is-active & {
             color: inherit;
+            background-color: color-mix(in srgb, var(--color-fill-brand) 16%, transparent);
         }
     }
 
     &__quality-option-check {
+        width: 16px;
+        height: 16px;
         flex-shrink: 0;
-        margin-left: auto;
         color: var(--color-text-brand);
 
         .l-player-bar__quality-option--source & {
             margin-left: 0;
         }
+    }
+
+    &__quality-option-pending {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        flex-shrink: 0;
+        margin-left: auto;
+        color: var(--color-text-brand);
+        font-size: var(--text-overline-size);
+        white-space: nowrap;
+    }
+
+    &__quality-option-spinner {
+        flex-shrink: 0;
+        color: var(--color-text-brand);
+        animation: l-player-bar-quality-spin 0.9s linear infinite;
     }
 
     &__popover-value {
@@ -728,5 +805,11 @@
                 transform: scale(0.97);
             }
         }
+    }
+}
+
+@keyframes l-player-bar-quality-spin {
+    to {
+        transform: rotate(360deg);
     }
 }

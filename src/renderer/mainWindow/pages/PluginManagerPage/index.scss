@@ -60,6 +60,26 @@
         white-space: nowrap;
     }
 
+    &__active-source-update {
+        @include btn-reset;
+
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 22px;
+        height: 22px;
+        color: var(--color-status-warn-text);
+        border-radius: var(--radius-pill);
+        transition:
+            color var(--duration-normal) var(--ease-standard),
+            background-color var(--duration-normal) var(--ease-standard);
+
+        &:hover {
+            background-color: var(--color-status-warn-bg);
+        }
+    }
+
     &__header-actions {
         display: flex;
         gap: var(--space-3);
@@ -290,17 +310,6 @@
         align-items: center;
         gap: var(--space-3);
         flex-shrink: 0;
-    }
-
-    &__update-btn {
-        color: var(--color-text-brand);
-        border-color: var(--color-border-brand);
-        background: var(--color-fill-brand-muted);
-
-        &:hover {
-            background: var(--color-fill-brand-muted);
-            opacity: var(--opacity-hover-emphasis);
-        }
     }
 
     // ── 帮助按钮 (?) ──

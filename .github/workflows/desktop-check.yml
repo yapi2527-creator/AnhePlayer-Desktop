@@ -81,6 +81,9 @@ jobs:
                   src-tauri/src/commands/forwarder.rs src-tauri/src/commands/forwarder_icy.rs
                   src-tauri/src/commands/forwarder_upstream.rs src-tauri/src/commands/netease.rs
                   src-tauri/src/commands/qq.rs src-tauri/src/commands/audio_tag.rs
+                  src-tauri/src/commands/kugou.rs src-tauri/src/commands/webdav.rs
+                  src-tauri/src/commands/qishui.rs src-tauri/src/commands/qishui_parse.rs
+                  src-tauri/src/commands/qishui_protocol.rs src-tauri/src/commands/subsonic.rs
 
             - name: Run non-UI regression tests
               run: >-
@@ -88,11 +91,15 @@ jobs:
                   scripts/hls-radio-titles.test.cjs scripts/qingting-programs.test.cjs
                   scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs
                   scripts/plugin-manager-rollback.test.cjs scripts/radio-sources.test.cjs
+                  scripts/plugin-update-alerts.test.cjs
                   scripts/sheet-source-binding.test.cjs scripts/song-table-selection.test.cjs
                   scripts/backup-restore.test.cjs scripts/local-music-scan.test.cjs
+                  scripts/companion-sync.test.cjs scripts/companion-store.test.cjs
+                  scripts/radio-favorites-sync.test.cjs
                   scripts/wma-transcode.test.cjs
                   scripts/amll-lyric.test.cjs scripts/amll-source.test.cjs scripts/lyric-effects.test.cjs
                   scripts/netease-account.test.cjs scripts/qq-account.test.cjs
+                  scripts/kugou-protocol.test.cjs scripts/qishui-account.test.cjs
                   scripts/qq-login-callback.test.cjs scripts/updater-manifest.test.mjs
                   scripts/download-metadata.test.cjs scripts/audio-fade.test.cjs
                   scripts/global-shortcut.test.cjs
@@ -114,6 +121,7 @@ jobs:
                   commands::download::tests commands::local_meta::scan_tests wma::
                   commands::forwarder_icy::tests commands::forwarder_upstream::tests commands::http_proxy::radio_tests
                   commands::netease::tests commands::qq::tests
+                  commands::qishui::tests commands::qishui_parse::tests commands::qishui_protocol::tests
                   commands::audio_tag::tests
                   commands::global_shortcut::
-                  commands::system_util::
+                  commands::system_util:: commands::subsonic::tests

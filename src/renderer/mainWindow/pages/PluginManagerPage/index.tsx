@@ -1,11 +1,15 @@
-import { Activity, Plus } from 'lucide-react';
+import { Activity, CircleAlert, Plus } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Badge } from '@renderer/mainWindow/components/ui/Badge';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
-import { usePluginLoadFailures, useSourceGroups } from '@infra/pluginManager/renderer/hooks';
+import {
+    usePluginLoadFailures,
+    usePluginUpdateAlerts,
+    useSourceGroups,
+} from '@infra/pluginManager/renderer/hooks';
 import pluginManager from '@infra/pluginManager/renderer';
 import PluginList from './components/PluginList';
 import './index.scss';
@@ -19,6 +23,7 @@ export default function PluginManagerPage() {
     const { t } = useTranslation();
     const sourceGroups = useSourceGroups();
     const activeSource = useMemo(() => sourceGroups.find((g) => g.isActive), [sourceGroups]);
+    const updateAlerts = usePluginUpdateAlerts();
     const sourceCount = sourceGroups.length + usePluginLoadFailures().length;
     const [checking, setChecking] = useState(false);
 
@@ -50,6 +55,21 @@ export default function PluginManagerPage() {
                     <h2 className="p-plugin-manager__title">{t('plugin.plugin_management')}</h2>
                     {activeSource && (
                         <Badge variant="tint">{`当前音源：${activeSource.name}`}</Badge>
+                    )}
+                    {activeSource && updateAlerts[activeSource.sourceHash] && (
+                        <button
+                            type="button"
+                            className="p-plugin-manager__active-source-update"
+                            title={t('plugin.update_available')}
+                            aria-label={t('plugin.update_available')}
+                            onClick={() =>
+                                showModal('PluginUpdateAlertModal', {
+                                    sourceHash: activeSource.sourceHash,
+                                })
+                            }
+                        >
+                            <CircleAlert size={17} aria-hidden="true" />
+                        </button>
                     )}
                     {sourceCount > 0 && (
                         <span className="p-plugin-manager__count">

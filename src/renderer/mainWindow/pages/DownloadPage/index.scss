@@ -13,6 +13,12 @@
         margin-bottom: var(--space-6);
     }
 
+    &__header-actions {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+    }
+
     &__title {
         font-size: var(--text-title-size);
         font-weight: var(--font-weight-bold);
@@ -28,5 +34,17 @@
     // ── Tab 内容区 ──
     &__body {
         min-height: 0;
+    }
+
+    // ── 品质徽标 ──
+    &__quality-badge {
+        display: inline-block;
+        padding: var(--space-0-5) var(--space-2);
+        border: 1px solid color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+        border-radius: var(--radius-badge);
+        font-size: var(--text-badge-size);
+        line-height: var(--text-badge-leading);
+        color: color-mix(in srgb, var(--color-text-primary) 50%, transparent);
+        white-space: nowrap;
     }
 }

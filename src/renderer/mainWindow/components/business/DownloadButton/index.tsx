@@ -4,6 +4,7 @@ import { Download, CircleCheckBig, LoaderCircle, CircleAlert } from 'lucide-reac
 import { cn } from '@common/cn';
 import { isRadioMedia } from '@common/radioBrowser';
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
+import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
 import downloadManager, {
     useMusicDownloaded,
     useMusicDownloadTask,
@@ -82,7 +83,8 @@ export function DownloadButton({
         [isInactive, isError, musicItem],
     );
 
-    if (isRadio) return null;
+    // 酷狗概念版不走通用下载链路，由页面按钮或右键菜单显式使用洛雪下载。
+    if (isRadio || musicItem.platform === KUGOU_CONCEPT_SOURCE) return null;
 
     let ariaLabel: string;
     let icon: ReactNode;

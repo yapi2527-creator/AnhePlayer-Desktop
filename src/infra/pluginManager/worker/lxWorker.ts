@@ -69,6 +69,7 @@ scope.addEventListener('message', (event: any) => {
         const call: LxCallContext = {
             id: data.id,
             deadline: performance.now() + boundedTimeout(data.timeoutMs, cap, cap),
+            method: typeof data.method === 'string' ? data.method : undefined,
         };
         calls.set(call.id, call);
         void (async () => {

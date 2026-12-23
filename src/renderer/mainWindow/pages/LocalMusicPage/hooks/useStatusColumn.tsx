@@ -9,8 +9,8 @@ export function useStatusColumn() {
     return useCallback(
         (item: IMusic.IMusicItemBase) => (
             <>
-                <FavoriteButton musicItem={item as IMusic.IMusicItem} />
-                <DownloadButton musicItem={item as IMusic.IMusicItem} />
+                <FavoriteButton musicItem={item as IMusic.IMusicItem} size="sm" />
+                <DownloadButton musicItem={item as IMusic.IMusicItem} size="sm" />
             </>
         ),
         [],

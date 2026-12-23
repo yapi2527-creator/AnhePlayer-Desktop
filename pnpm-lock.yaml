@@ -67,6 +67,9 @@ importers:
             nanoid:
                 specifier: ^5.1.6
                 version: 5.1.16
+            qrcode-generator:
+                specifier: ^2.0.4
+                version: 2.0.4
             react:
                 specifier: ^19.2.4
                 version: 19.2.4
@@ -4083,6 +4086,9 @@ packages:
     punycode@1.4.1:
         resolution:
             integrity: sha512-jmYNElW7yvO7TV33CjSmvSiE2yco3bV2czu/OzDKdMNVZQWfxCblURLhf+47syQRBntjfLdd/H0egrzIG+oaFQ==
+    qrcode-generator@2.0.4:
+        resolution:
+            integrity: sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==
     qs@6.17.1:
         resolution:
             integrity: sha512-jd3COkaKVgGUW+ZHyEHCG9bH7RoaaiWuMgzsIBjUMVjLAaWGWpoUAVwljVvBHxRu/2qEHnadLGZrkutYUBPQJA==
@@ -6520,6 +6526,7 @@ snapshots:
     ismobilejs@1.1.1: {}
     pako@3.0.3: {}
     punycode@1.4.1: {}
+    qrcode-generator@2.0.4: {}
     qs@6.17.1:
         dependencies:
             es-define-property: 1.0.1

@@ -42,7 +42,14 @@ export interface IPlaybackSourceInfo {
     /** 用户请求的档位与解析器返回的档位不是音频编码实测值。 */
     requestedQuality?: IMusic.IQualityKey;
     resolvedQuality?: IMusic.IQualityKey;
-    provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio' | 'local-wma';
+    provider:
+        | 'downloaded'
+        | 'plugin'
+        | 'netease-account'
+        | 'kugou-concept'
+        | 'radio'
+        | 'local-wma'
+        | 'subsonic';
     alternate: boolean;
     /** 实际提供音频的插件 hash（仅 plugin 线路，用于手动换源标记与选中态） */
     pluginHash?: string;

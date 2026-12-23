@@ -317,6 +317,9 @@ function createStoreHarness({
     plugins = [],
     pluginMeta = {},
     callPluginMethod = async () => null,
+    getMediaSource = null,
+    downloadFile = null,
+    whenQualityMissing = 'lower',
 } = {}) {
     const files = new Map();
     const events = [];
@@ -343,6 +346,7 @@ function createStoreHarness({
         getAllPlugins: async () => plugins,
         getAllPluginMeta: async () => pluginMeta,
         callPluginMethod,
+        ...(getMediaSource ? { getMediaSource } : {}),
     };
     const load = createLoader({
         nanoid: { nanoid: () => 'test-id' },
@@ -350,6 +354,7 @@ function createStoreHarness({
         './mediaMetaStore': {
             mediaMetaStore: {
                 getDownloadData: async () => null,
+                getAllDownloaded: async () => [],
                 setMeta: async (_p, _id, patch) => downloads.push(patch),
             },
         },
@@ -380,6 +385,7 @@ function createStoreHarness({
             tauriListen: async () => () => {},
             tauriInvoke: async (command, args) => {
                 if (command === 'download_file') {
+                    if (downloadFile) return downloadFile(args, files, audio);
                     files.set(args.path, audio);
                     return { contentType };
                 }
@@ -395,6 +401,7 @@ function createStoreHarness({
     const { downloadStore: store } = load('infra/tauriBridge/bridges/data/downloadStore');
     // 模拟 addTask 前已经执行完启动恢复，不能把刚添加的 pending 任务当成上次中断任务。
     store.initialized = true;
+    store.config = { 'download.whenQualityMissing': whenQualityMissing };
     store.onTaskEvent((event) => events.push(event));
     const task = {
         id: 'test-id',
@@ -533,4 +540,129 @@ test('标签处理期间删除：没有迟到完成和孤立文件', async () =>
     );
     assert.equal(h.downloads.length, 0);
     assert.equal(h.files.size, 0);
+});
+
+test('下载阶段遇 HTTP 404 时按策略自动降档重取流，且请求头大小写去重', async () => {
+    const requestedQualities = [];
+    const downloadCalls = [];
+    const h = createStoreHarness({
+        plugins: [
+            {
+                platform: 'kg',
+                lxSourceKey: 'kg',
+                hash: 'kg',
+                supportedMethod: ['getMediaSource'],
+            },
+        ],
+        getMediaSource: async ({ quality }) => {
+            requestedQualities.push(quality);
+            return {
+                url: `https://example.com/${quality}.mp3`,
+                quality,
+                headers: { 'user-agent': 'PluginUA/1.0' },
+                userAgent: 'OverrideUA/2.0',
+            };
+        },
+        downloadFile: async (args, files, audio) => {
+            downloadCalls.push({ url: args.url, headers: args.headers });
+            if (args.url.includes('standard')) {
+                throw new Error('HTTP 404');
+            }
+            files.set(args.path, audio);
+            return { contentType: 'audio/mpeg' };
+        },
+    });
+    h.task.mediaSource = null;
+    await h.store.runTask(h.task, 0);
+    // 首次 runTask 降级后重新 enqueueTask 会触发 pump() 继续执行低音质任务
+    for (let i = 0; i < 15 && !h.events.some((e) => e.type === 'completed'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(requestedQualities, ['standard', 'low']);
+    assert.equal(downloadCalls[0].headers['User-Agent'], 'OverrideUA/2.0');
+    assert.equal('user-agent' in downloadCalls[0].headers, false);
+    assert.equal(h.task.quality, 'low');
+    assert.equal(h.events.at(-1).type, 'completed');
+});
+
+test('网络中断失败手动重试保留有效断点，内容损坏失败清理临时文件', async () => {
+    const h = createStoreHarness();
+    h.store.enqueueTask = () => {};
+    h.files.set(h.task.tempPath, Uint8Array.from([0x49, 0x44, 0x33]));
+    h.task.status = 'error';
+    h.task.error = '网络连接中断，请检查网络后重试';
+    h.task.downloadedBytes = 3;
+    await h.store.retryTask(h.task.id);
+    assert.equal(h.task.status, 'pending');
+    assert.equal(h.files.has(h.task.tempPath), true);
+    assert.equal(h.task.downloadedBytes, 3);
+
+    h.task.status = 'error';
+    h.task.error = '下载内容不是有效音频（可能是加密格式或错误页）';
+    await h.store.retryTask(h.task.id);
+    assert.equal(h.files.has(h.task.tempPath), false);
+    assert.equal(h.task.downloadedBytes, 0);
+});
+
+test('批量失败重试仅重置 error 任务并保留其他状态任务', async () => {
+    const h = createStoreHarness();
+    h.store.pump = async () => {};
+    h.task.status = 'error';
+    h.task.error = '请求或传输超时';
+    const pausedTask = {
+        ...h.task,
+        id: 'paused-id',
+        musicId: 'kg_paused',
+        status: 'paused',
+        error: null,
+    };
+    const errorTask2 = {
+        ...h.task,
+        id: 'err-2',
+        musicId: 'kg_err2',
+        status: 'error',
+        error: 'HTTP 503',
+    };
+    h.store.file.data.tasks.push(pausedTask, errorTask2);
+    await h.store.retryAllFailed();
+    assert.equal(h.task.status, 'pending');
+    assert.equal(errorTask2.status, 'pending');
+    assert.equal(pausedTask.status, 'paused');
+});
+
+test('元数据补全受并发上限限制，避免批量完成时同时打爆插件', async () => {
+    let activeWrites = 0;
+    let maxActiveWrites = 0;
+    const resolvers = [];
+    const h = createStoreHarness({
+        writeMeta: () =>
+            new Promise((resolve) => {
+                activeWrites += 1;
+                maxActiveWrites = Math.max(maxActiveWrites, activeWrites);
+                resolvers.push(() => {
+                    activeWrites -= 1;
+                    resolve(true);
+                });
+            }),
+    });
+    const t1 = h.task;
+    const t2 = { ...h.task, id: 't2', musicId: 'm2', tempPath: 'C:\\test-download\\t2.dl' };
+    const t3 = { ...h.task, id: 't3', musicId: 'm3', tempPath: 'C:\\test-download\\t3.dl' };
+    h.store.file.data.tasks.push(t2, t3);
+
+    const p1 = h.store.runTask(t1, 0);
+    const p2 = h.store.runTask(t2, 0);
+    const p3 = h.store.runTask(t3, 0);
+    await flush();
+    await flush();
+    assert.equal(maxActiveWrites, 2);
+    assert.equal(resolvers.length, 2);
+    resolvers.shift()();
+    await flush();
+    await flush();
+    assert.equal(resolvers.length, 2);
+    resolvers.shift()();
+    resolvers.shift()();
+    await Promise.all([p1, p2, p3]);
+    assert.equal(maxActiveWrites, 2);
 });

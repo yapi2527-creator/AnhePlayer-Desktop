@@ -164,5 +164,21 @@ pub fn fs_read_dir(path: String) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 pub fn fs_rename(src: String, dest: String) -> Result<(), String> {
-    fs::rename(src, dest).map_err(|e| e.to_string())
+    // Windows 上排他创建的占位文件刚落盘，可能被杀毒软件/索引服务毫秒级锁定。
+    let delays_ms = [25_u64, 50, 100];
+    for (attempt, delay) in delays_ms.iter().enumerate() {
+        match fs::rename(&src, &dest) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let retryable = matches!(err.kind(), std::io::ErrorKind::PermissionDenied)
+                    || matches!(err.raw_os_error(), Some(5 | 32));
+                if retryable && attempt < delays_ms.len() {
+                    std::thread::sleep(Duration::from_millis(*delay));
+                    continue;
+                }
+                return Err(err.to_string());
+            }
+        }
+    }
+    fs::rename(&src, &dest).map_err(|e| e.to_string())
 }

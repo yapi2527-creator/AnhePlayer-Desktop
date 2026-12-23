@@ -20,8 +20,12 @@ export const RoutePaths = {
     NeteaseRecommend: 'netease-recommend',
     /** QQ 音乐账号（猜你喜欢 / 我的歌单） */
     QqMusic: 'qq-music',
-    /** 旧汽水账号路由，仅保留兼容重定向，不开放账号专区 */
+    /** 酷狗概念版账号专区 */
+    KugouMusic: 'kugou-music',
+    /** 汽水音乐账号（创建 / 收藏歌单） */
     QishuiMusic: 'qishui-music',
+    /** Subsonic/OpenSubsonic 音乐服务器曲库 */
+    Subsonic: 'subsonic',
     /** 全球网络电台 */
     Radio: 'radio',
     /** 搜索 — 需 :query */
@@ -59,6 +63,7 @@ export const STARTUP_PAGE_OPTIONS: { value: StartupPage; labelKey: string }[] = 
     { value: RoutePaths.Toplist, labelKey: 'toplist.title' },
     { value: RoutePaths.RecommendSheets, labelKey: 'playlist.recommend' },
     { value: RoutePaths.NeteaseRecommend, labelKey: 'netease.nav_title' },
+    { value: RoutePaths.KugouMusic, labelKey: 'kugou.nav_title' },
     { value: RoutePaths.Radio, labelKey: 'radio.title' },
 ];
 

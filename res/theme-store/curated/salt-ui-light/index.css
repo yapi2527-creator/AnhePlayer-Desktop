@@ -1,0 +1,89 @@
+/*
+ * SaltUI-浅色 (SaltUI Light)
+ * 参考 Moriafly SaltUI defaultLight() 配色与卡片层级
+ */
+:root {
+    /* ── Background ── */
+    --color-bg-base: rgb(243, 243, 243);
+    --color-bg-sidebar: rgba(247, 247, 248, 0.78);
+    --color-bg-player: rgba(250, 250, 250, 0.92);
+    --color-bg-surface: rgba(255, 255, 255, 0.5);
+    --color-bg-surface-raised: rgba(255, 255, 255, 0.82);
+    --color-bg-drawer: rgba(247, 247, 247, 0.96);
+    --color-bg-overlay: rgba(30, 23, 21, 0.32);
+    --color-bg-modal: rgb(249, 249, 249);
+    --color-bg-popover: rgba(252, 252, 252, 0.96);
+    --color-bg-fullscreen: rgb(243, 243, 243);
+    --color-bg-placeholder: rgb(228, 230, 233);
+
+    /* ── Fill ── */
+    --color-fill-brand: rgb(4, 112, 230);
+    --color-fill-brand-hover: rgba(4, 112, 230, 0.88);
+    --color-fill-brand-muted: rgba(4, 112, 230, 0.12);
+    --color-fill-neutral: rgba(30, 23, 21, 0.06);
+    --color-fill-neutral-hover: rgba(30, 23, 21, 0.1);
+    --color-fill-neutral-active: rgba(30, 23, 21, 0.14);
+    --color-fill-subtle: rgba(255, 255, 255, 0.5);
+    --color-fill-subtle-hover: rgba(255, 255, 255, 0.78);
+
+    /* ── Text ── */
+    --color-text-primary: rgb(30, 23, 21);
+    --color-text-secondary: rgb(102, 102, 102);
+    --color-text-muted: rgba(30, 23, 21, 0.65);
+    --color-text-placeholder: rgb(140, 140, 140);
+    --color-text-disabled: rgba(30, 23, 21, 0.3);
+    --color-text-brand: rgb(3, 102, 214);
+    --color-text-on-brand: rgb(255, 255, 255);
+
+    /* ── Border ── */
+    --color-border-default: rgba(140, 140, 140, 0.15);
+    --color-border-subtle: rgba(140, 140, 140, 0.1);
+    --color-border-strong: rgba(140, 140, 140, 0.24);
+    --color-border-focus: rgba(4, 112, 230, 0.28);
+    --color-border-brand: rgba(4, 112, 230, 0.3);
+
+    /* ── Status ── */
+    --color-status-info-bg: rgba(227, 240, 255, 0.96);
+    --color-status-info-border: rgba(4, 112, 230, 0.22);
+    --color-status-info-text: rgb(3, 98, 204);
+    --color-status-warn-bg: rgba(255, 244, 224, 0.96);
+    --color-status-warn-border: rgba(217, 138, 0, 0.26);
+    --color-status-warn-text: rgb(156, 98, 0);
+    --color-status-warn-fill: rgb(217, 138, 0);
+    --color-status-danger-bg: rgba(255, 235, 235, 0.96);
+    --color-status-danger-border: rgba(229, 72, 77, 0.22);
+    --color-status-danger-text: rgb(205, 43, 49);
+    --color-status-danger-fill: rgb(229, 72, 77);
+    --color-status-success-text: rgb(26, 138, 86);
+    --color-favorite: rgb(235, 69, 95);
+
+    /* ── Background Image ── */
+    --bg-image:
+        radial-gradient(at 0% 0%, rgba(4, 112, 230, 0.05) 0px, transparent 48%),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0));
+
+    /* ── Radius ── */
+    --radius-control: 10px;
+    --radius-card: 12px;
+    --radius-panel: 16px;
+    --radius-modal: 18px;
+    --radius-artwork: 20px;
+
+    /* ── Shadow ── */
+    --shadow-xs: 0 1px 2px rgba(30, 23, 21, 0.04);
+    --shadow-sm: 0 6px 16px rgba(30, 23, 21, 0.06);
+    --shadow-md: 0 12px 28px rgba(30, 23, 21, 0.08);
+    --shadow-lg: 0 20px 44px rgba(30, 23, 21, 0.1);
+    --shadow-xl: 0 28px 60px rgba(30, 23, 21, 0.13);
+    --shadow-up: 0 -8px 20px rgba(30, 23, 21, 0.05);
+    --shadow-left: -10px 0 26px rgba(30, 23, 21, 0.06);
+
+    /* ── Blur ── */
+    --blur-xs: 8px;
+    --blur-sm: 12px;
+    --blur-md: 20px;
+    --blur-lg: 28px;
+    --blur-xl: 40px;
+    --blur-overlay: 12px;
+    --blur-ambient: 96px;
+}

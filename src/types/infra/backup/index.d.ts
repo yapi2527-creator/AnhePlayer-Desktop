@@ -31,6 +31,11 @@ export interface IBackupResult {
     error?: string;
     sheetsCount?: number;
     songsCount?: number;
+    /** 扩展同步分区条目数；关闭相应内容时不改动该分区。 */
+    radioCount?: number;
+    onlinePlaylistsCount?: number;
+    lxSourcesCount?: number;
+    conflictsCount?: number;
     /** 手动恢复跳过的无效曲目数；没有跳过时省略。 */
     skippedSongsCount?: number;
 }

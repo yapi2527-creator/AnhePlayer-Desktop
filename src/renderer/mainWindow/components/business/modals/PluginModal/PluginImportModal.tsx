@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Link2, ListPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { getPlatformLabel } from '@common/platformLabel';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Input } from '@renderer/mainWindow/components/ui/Input';
@@ -75,12 +76,15 @@ export default function PluginImportModal({ close, plugin, type }: PluginImportM
 
     // ── hints ──
     const isTrack = type === 'importMusicItem';
+    const selectedPlatformName = getPlatformLabel(
+        selectedPlugin.lxSourceKey || selectedPlugin.platform,
+    );
     const title = isTrack
-        ? `${t('plugin.method_import_music_item')} · ${selectedPlugin.platform}`
-        : `${t('plugin.method_import_music_sheet')} · ${selectedPlugin.platform}`;
+        ? `${t('plugin.method_import_music_item')} · ${selectedPlatformName}`
+        : `${t('plugin.method_import_music_sheet')} · ${selectedPlatformName}`;
     const placeholder = isTrack
-        ? t('plugin.placeholder_import_music_item', { plugin: selectedPlugin.platform })
-        : t('plugin.placeholder_import_music_sheet', { plugin: selectedPlugin.platform });
+        ? t('plugin.placeholder_import_music_item', { plugin: selectedPlatformName })
+        : t('plugin.placeholder_import_music_sheet', { plugin: selectedPlatformName });
     const hints = selectedPlugin.hints?.[type];
 
     return (

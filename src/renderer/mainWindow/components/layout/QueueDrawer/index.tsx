@@ -15,6 +15,7 @@ import { useAtomValue } from 'jotai/react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { X, Play, ListMusic, LocateFixed, Search } from 'lucide-react';
 import { cn } from '@common/cn';
+import { getPlatformLabel } from '@common/platformLabel';
 import { isSameMedia } from '@common/mediaKey';
 import { isRadioMedia } from '@common/radioBrowser';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
@@ -28,6 +29,8 @@ import {
     filterQueueEntries,
     type QueueSearchEntry,
 } from '@renderer/mainWindow/core/trackPlayer/queueSearch';
+import { DownloadButton } from '../../business/DownloadButton';
+import { FavoriteButton } from '../../business/FavoriteButton';
 import Drawer from '../../ui/Drawer';
 import { Input } from '../../ui/Input';
 import { fullscreenPlayerOpenAtom } from '../FullscreenPlayer/fullscreenPlayerState';
@@ -133,21 +136,33 @@ const QueueItemRow = React.memo(function QueueItemRow({
                 <div className="l-queue-drawer__item-meta">
                     <span className="l-queue-drawer__item-artist">{item.artist}</span>
                     <span className="l-queue-drawer__item-source">
-                        {isRadioMedia(item) ? t('radio.live') : item.platform}
+                        {isRadioMedia(item) ? t('radio.live') : getPlatformLabel(item.platform)}
                     </span>
                 </div>
             </div>
 
-            {/* Remove button */}
-            <button
-                className="l-queue-drawer__item-remove"
-                onClick={handleRemoveClick}
-                title={t('playback.remove_from_queue')}
-                aria-label={t('playback.remove_item', { title: item.title })}
-                type="button"
-            >
-                <X size={12} />
-            </button>
+            {/* Actions: favorite / download / remove */}
+            <div className="l-queue-drawer__item-actions">
+                <FavoriteButton
+                    musicItem={item}
+                    size="sm"
+                    className="l-queue-drawer__item-action"
+                />
+                <DownloadButton
+                    musicItem={item}
+                    size="sm"
+                    className="l-queue-drawer__item-action"
+                />
+                <button
+                    className="l-queue-drawer__item-remove"
+                    onClick={handleRemoveClick}
+                    title={t('playback.remove_from_queue')}
+                    aria-label={t('playback.remove_item', { title: item.title })}
+                    type="button"
+                >
+                    <X size={12} />
+                </button>
+            </div>
         </div>
     );
 });

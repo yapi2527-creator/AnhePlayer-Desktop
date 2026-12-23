@@ -43,8 +43,9 @@ dependencies = [
 
 [[package]]
 name = "anhe-player"
-version = "1.1.3"
+version = "1.1.16"
 dependencies = [
+ "base64 0.22.1",
  "block2",
  "dirs 5.0.1",
  "encoding_rs",
@@ -52,12 +53,14 @@ dependencies = [
  "futures-util",
  "lofty",
  "log",
+ "md-5",
  "mime",
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",
  "open",
  "reqwest 0.12.28",
+ "ring",
  "semver",
  "serde",
  "serde_json",
@@ -76,6 +79,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows-core",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2491,6 +2495,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest",
 ]
 
 [[package]]

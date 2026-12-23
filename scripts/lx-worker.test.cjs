@@ -484,6 +484,36 @@ test('汽水扩展仍收到原始 track 的 id 与目录字段，大整数和入
     assert.deepEqual(track, before);
 });
 
+test('汽水账号歌单曲目以 qs_ 内部 ID 入库，脚本入参恢复原始数字 ID 且不修改原件', async () => {
+    const worker = await bootWorker(musicInfoSnapshotHandler, 'qishui');
+    const originalId = '7146240707408168993';
+    const track = {
+        id: `qs_${originalId}`,
+        platform: 'qs',
+        title: '晴天',
+        artist: '周杰伦',
+        songmid: originalId,
+        vid: 'v02ad6g',
+        raw: {
+            id: originalId,
+            name: '晴天',
+            artists: [{ id: 'a1', name: '周杰伦' }],
+            album: { id: 'al1', name: '叶惠美' },
+            vid: 'v02ad6g',
+            bit_rates: [{ br: 132231, size: 2858176, quality: 'higher' }],
+        },
+    };
+    const before = structuredClone(track);
+    const info = await snapshotMusicInfo(worker, track);
+    assert.equal(info.id, originalId);
+    assert.equal(info.songId, originalId);
+    assert.equal(info.songmid, originalId);
+    assert.equal(info.raw.id, originalId);
+    assert.equal(info.vid, 'v02ad6g');
+    assert.deepEqual(info.bit_rates, track.raw.bit_rates);
+    assert.deepEqual(track, before);
+});
+
 const qqSheetId = 12345678901;
 const qqPage = (songlist, total, hasmore, overrides = {}) => ({
     code: 0,
@@ -738,6 +768,23 @@ test('酷我小写 GET 被标准化，错误页只保留 HTTP 状态和内容类
     assert.doesNotMatch(JSON.stringify(worker.replies('kw')), /响应正文/);
 });
 
+test('HTTP 失败诊断携带所属插件方法，便于区分失败来源', async () => {
+    const worker = await bootWorker(`() => new Promise((resolve, reject) => {
+        lx.request('https://fixture.invalid/lyric', { timeout: 5000 }, (error) => {
+            reject(error);
+        });
+    })`);
+    worker.call('lyric-fail');
+    await flush();
+    const [request] = worker.requests();
+    worker.respondTo(request, null, null, { code: 'timeout' });
+    await flush();
+    const diagnostic = worker.messages.find((message) => message.type === 'http_diagnostic');
+    assert.ok(diagnostic, '应上报 HTTP 失败诊断');
+    assert.equal(diagnostic.method, 'getMediaSource');
+    assert.deepEqual(diagnostic.failure, { code: 'timeout' });
+});
+
 test('酷狗按脚本声明选择音质，桌面适配器不会强制请求 128k', async () => {
     const worker = await bootWorker(
         `({ info }) => {
@@ -829,6 +876,32 @@ test('取流区分不可重试的错误和可重试的服务故障，并限制�
     assert.deepEqual(attempts, ['standard']);
     assert.equal(details.at(-1).code, 'timeout');
     assert.equal(details.at(-1).attempts, 1);
+
+    attempts.length = 0;
+    const recovered = await getMediaSourceAdapter(
+        { ...params, lxQualities: ['320k'] },
+        async ({ args }) => {
+            attempts.push(args[1]);
+            if (attempts.length === 1) throw new LxRuntimeError({ code: 'request-limit' });
+            return { url: 'https://fixture.invalid/recovered.mp3' };
+        },
+    );
+    assert.deepEqual(attempts, ['standard', 'standard']);
+    assert.equal(recovered.url, 'https://fixture.invalid/recovered.mp3');
+
+    attempts.length = 0;
+    const rateLimitRecovered = await getMediaSourceAdapter(
+        { ...params, lxQualities: ['320k'] },
+        async ({ args }) => {
+            attempts.push(args[1]);
+            if (attempts.length === 1) {
+                throw new LxRuntimeError({ code: 'http-status', status: 429 });
+            }
+            return { url: 'https://fixture.invalid/429-recovered.mp3' };
+        },
+    );
+    assert.deepEqual(attempts, ['standard', 'standard']);
+    assert.equal(rateLimitRecovered.url, 'https://fixture.invalid/429-recovered.mp3');
 });
 
 test('取消调用时取消对应 HTTP，不消费迟到的响应，也不影响并发调用', async () => {

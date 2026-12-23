@@ -71,6 +71,7 @@ export default function PlayerBar() {
         plugins,
         playbackSource?.platform ?? currentMusic?.platform,
         playbackSource?.pluginHash,
+        false,
     );
     const originalPlatform = playbackSource?.originalPlatform;
     const sourceFallback = playbackSource?.fallback ?? false;
@@ -81,7 +82,8 @@ export default function PlayerBar() {
                   platform: displayPlatform,
               })
             : t('playback.source_fallback_hint', {
-                  original: originalPlatform && formatSourcePlatform(originalPlatform),
+                  original:
+                      originalPlatform && formatSourcePlatform(originalPlatform, undefined, false),
                   platform: displayPlatform,
               })
         : undefined;

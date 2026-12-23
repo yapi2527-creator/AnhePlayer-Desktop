@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getPlatformLabel } from '@common/platformLabel';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Input } from '@renderer/mainWindow/components/ui/Input';
@@ -56,7 +57,7 @@ export default function PluginUserVariableModal({ close, plugin }: PluginUserVar
         <Modal
             open
             onClose={close}
-            title={`${t('plugin.prop_user_variable')} · ${plugin.platform}`}
+            title={`${t('plugin.prop_user_variable')} · ${getPlatformLabel(plugin.lxSourceKey || plugin.platform)}`}
             size="md"
             footer={
                 <>

@@ -1,14 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import {
-    ArrowUpCircle,
-    GripVertical,
-    HelpCircle,
-    RefreshCw,
-    RotateCcw,
-    Trash2,
-} from 'lucide-react';
+import { GripVertical, HelpCircle, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Badge } from '@renderer/mainWindow/components/ui/Badge';
@@ -16,7 +9,7 @@ import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import pluginManager from '@infra/pluginManager/renderer';
-import { usePluginUpdateAlerts, type ISourceGroup } from '@infra/pluginManager/renderer/hooks';
+import { type ISourceGroup } from '@infra/pluginManager/renderer/hooks';
 import systemUtil from '@infra/systemUtil/renderer';
 import { clearDismissedUpdateAlert } from '@renderer/mainWindow/common/pluginUpdateAlerts';
 import type { IPluginRollbackInfo } from '@infra/pluginManager/common/pluginRollback';
@@ -25,6 +18,7 @@ import type {
     PluginAvailabilityState,
 } from '@infra/pluginManager/renderer';
 import { cn } from '@common/cn';
+import { getPlatformLabel } from '@common/platformLabel';
 
 // ── 检测状态到 i18n key 的映射 ──
 
@@ -167,8 +161,6 @@ const PluginItemInfo = memo(function PluginItemInfo({
 }: PluginItemProps) {
     const { t } = useTranslation();
     const mainDelegate = sourceGroup.delegates[0];
-    const updateAlerts = usePluginUpdateAlerts();
-    const hasUpdateAlert = Boolean(updateAlerts[sourceGroup.sourceHash]);
     const [replacing, setReplacing] = useState(false);
     const replacingRef = useRef(false);
     const [rollbackInfo, setRollbackInfo] = useState<IPluginRollbackInfo>({
@@ -217,10 +209,6 @@ const PluginItemInfo = memo(function PluginItemInfo({
             },
         });
     }, [sourceGroup.sourceHash, sourceGroup.name, t]);
-
-    const handleOpenUpdateAlert = useCallback(() => {
-        showModal('PluginUpdateAlertModal', { sourceHash: sourceGroup.sourceHash });
-    }, [sourceGroup.sourceHash]);
 
     const handleReplace = useCallback(async () => {
         if (replacingRef.current) return;
@@ -327,7 +315,10 @@ const PluginItemInfo = memo(function PluginItemInfo({
                         {sourceGroup.delegates.map((delegate, index) => (
                             <PlatformAvailabilityBadge
                                 key={delegate.hash}
-                                name={sourceGroup.platformNames[index] || delegate.platform}
+                                name={
+                                    sourceGroup.platformNames[index] ||
+                                    getPlatformLabel(delegate.lxSourceKey || delegate.platform)
+                                }
                                 delegate={delegate}
                                 availability={availability[delegate.hash]}
                             />
@@ -341,17 +332,6 @@ const PluginItemInfo = memo(function PluginItemInfo({
             </div>
 
             <div className="p-plugin-manager__item-right">
-                {hasUpdateAlert && (
-                    <Button
-                        variant="secondary"
-                        size="sm"
-                        className="p-plugin-manager__update-btn"
-                        icon={<ArrowUpCircle size={14} />}
-                        onClick={handleOpenUpdateAlert}
-                    >
-                        {t('plugin.update_available')}
-                    </Button>
-                )}
                 <Button
                     variant="secondary"
                     size="sm"

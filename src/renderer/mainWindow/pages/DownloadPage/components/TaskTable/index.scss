@@ -20,15 +20,19 @@
     padding: var(--space-3) var(--space-4);
 
     &--artist {
-        width: 18%;
+        width: 14%;
     }
 
     &--album {
-        width: 16%;
+        width: 12%;
+    }
+
+    &--quality {
+        width: 80px;
     }
 
     &--size {
-        width: 120px;
+        width: 88px;
     }
 
     &--status {
@@ -36,6 +40,7 @@
     }
 
     &--actions {
+        // 两个 32px 操作按钮 + 4px 间距 + 左右 16px 内边距。
         width: 100px;
         text-align: right;
     }
@@ -64,6 +69,12 @@
     &--size {
         font-size: var(--text-caption-size);
         font-variant-numeric: tabular-nums;
+    }
+
+    // 品质徽标需要完整展示，收紧左右内边距避免四字档位被裁切。
+    &--quality {
+        padding-left: var(--space-2);
+        padding-right: var(--space-2);
     }
 
     &--actions {
@@ -97,6 +108,26 @@
     }
 
     &--error {
+        display: block;
         color: var(--color-status-danger-text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}
+
+.p-download__quality-badge--clickable {
+    cursor: pointer;
+    background: transparent;
+    font-family: inherit;
+    transition:
+        border-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        background-color var(--duration-fast) var(--ease-standard);
+
+    &:hover {
+        color: var(--color-fill-brand);
+        border-color: color-mix(in srgb, var(--color-fill-brand) 45%, transparent);
+        background-color: color-mix(in srgb, var(--color-fill-brand) 8%, transparent);
     }
 }

@@ -1,15 +1,6 @@
-import { PLATFORM_LABEL_MAP } from '@infra/pluginManager/renderer/hooks';
+import { formatSourcePlatform } from '@common/platformLabel';
 
-export function formatSourcePlatform(
-    platform: string,
-    lxSourceKey?: string,
-    includeCode = true,
-): string {
-    const code = lxSourceKey || platform;
-    const knownName = PLATFORM_LABEL_MAP[code];
-    const name = typeof knownName === 'string' ? knownName : platform;
-    return includeCode && name && name !== code ? `${name} (${code})` : name || code;
-}
+export { formatSourcePlatform };
 
 export function getPlaybackPlatformLabel(
     plugins: readonly IPlugin.IPluginDelegate[],

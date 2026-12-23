@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getPlatformLabel } from '@common/platformLabel';
 import systemUtil from '@infra/systemUtil/renderer';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
@@ -63,7 +64,7 @@ export default function PluginDescriptionModal({ close, plugin }: PluginDescript
         <Modal
             open
             onClose={close}
-            title={`${t('plugin.plugin_description')} · ${plugin.platform}`}
+            title={`${t('plugin.plugin_description')} · ${getPlatformLabel(plugin.lxSourceKey || plugin.platform)}`}
             size="lg"
             footer={
                 <Button variant="secondary" onClick={close}>

@@ -22,7 +22,7 @@ import {
 import { RequestStatus } from '@common/constant';
 import type { INeteasePlaylist } from '@appTypes/infra/neteaseAccount';
 import neteaseAccount, { useNeteaseAccountStatus } from '@infra/neteaseAccount/renderer';
-import { NETEASE_PLAYLIST_PAGE_SIZE } from '@infra/neteaseAccount/common/core';
+import { NETEASE_SONG_DETAIL_BATCH_SIZE } from '@infra/neteaseAccount/common/core';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { SongTable, type RowInteractionDetail } from '../../components/business/SongTable';
 import { FavoriteButton } from '../../components/business/FavoriteButton';
@@ -42,7 +42,7 @@ type TabKey = 'radar' | 'daily' | 'playlists';
 type Page<T> = { items: T[]; nextOffset: number | null; title?: string; description?: string };
 type PlaylistGridItem = INeteasePlaylist & { title: string; platform: string };
 
-function usePages<T>(fetchPage: (offset: number) => Promise<Page<T>>) {
+function usePages<T>(fetchPage: (offset: number, isCancelled: () => boolean) => Promise<Page<T>>) {
     const [page, setPage] = useState<Page<T>>({ items: [], nextOffset: null });
     const [firstStatus, setFirstStatus] = useState(RequestStatus.Pending);
     const [moreStatus, setMoreStatus] = useState(RequestStatus.Idle);
@@ -54,6 +54,7 @@ function usePages<T>(fetchPage: (offset: number) => Promise<Page<T>>) {
             if (pending.current) return;
             pending.current = true;
             const request = ++sequence.current;
+            const isCancelled = () => sequence.current !== request;
             if (offset === 0) {
                 setFirstStatus(RequestStatus.Pending);
                 setMoreStatus(RequestStatus.Idle);
@@ -62,8 +63,8 @@ function usePages<T>(fetchPage: (offset: number) => Promise<Page<T>>) {
                 setMoreStatus(RequestStatus.Pending);
             }
             try {
-                const next = await fetchPage(offset);
-                if (sequence.current !== request) return;
+                const next = await fetchPage(offset, isCancelled);
+                if (isCancelled()) return;
                 setPage((previous) =>
                     offset === 0
                         ? next
@@ -76,11 +77,11 @@ function usePages<T>(fetchPage: (offset: number) => Promise<Page<T>>) {
                 if (offset === 0) setFirstStatus(RequestStatus.Done);
                 setMoreStatus(RequestStatus.Idle);
             } catch {
-                if (sequence.current !== request) return;
+                if (isCancelled()) return;
                 if (offset === 0) setFirstStatus(RequestStatus.Error);
                 else setMoreStatus(RequestStatus.Error);
             } finally {
-                if (sequence.current === request) pending.current = false;
+                if (!isCancelled()) pending.current = false;
             }
         },
         [fetchPage],
@@ -338,21 +339,25 @@ function PlaylistSongs({
     onBack: () => void;
 }) {
     const { t } = useTranslation();
-    const trackIdsRef = useRef<string[]>([]);
-    const fetchPage = useCallback(
-        async (offset: number): Promise<Page<IMusic.IMusicItem>> => {
-            const detail =
-                offset === 0
-                    ? await neteaseAccount.getPlaylistDetail(sessionId, playlist.id)
-                    : null;
-            if (detail) trackIdsRef.current = detail.trackIds;
-            const ids = trackIdsRef.current.slice(offset, offset + NETEASE_PLAYLIST_PAGE_SIZE);
-            const items = await neteaseAccount.getPlaylistSongs(sessionId, ids);
-            const next = offset + ids.length;
+    const fetchAll = useCallback(
+        async (_offset: number, isCancelled: () => boolean): Promise<Page<IMusic.IMusicItem>> => {
+            const detail = await neteaseAccount.getPlaylistDetail(sessionId, playlist.id);
+            if (isCancelled()) {
+                return { items: [], nextOffset: null };
+            }
+            const allSongs: IMusic.IMusicItem[] = [];
+            for (let i = 0; i < detail.trackIds.length; i += NETEASE_SONG_DETAIL_BATCH_SIZE) {
+                const ids = detail.trackIds.slice(i, i + NETEASE_SONG_DETAIL_BATCH_SIZE);
+                const chunk = await neteaseAccount.getPlaylistSongs(sessionId, ids);
+                if (isCancelled()) {
+                    return { items: [], nextOffset: null };
+                }
+                allSongs.push(...chunk);
+            }
             return {
-                items,
-                nextOffset: next < trackIdsRef.current.length ? next : null,
-                title: detail?.title || playlist.name,
+                items: allSongs,
+                nextOffset: null,
+                title: detail.title || playlist.name,
                 description: playlist.creator,
             };
         },
@@ -366,7 +371,7 @@ function PlaylistSongs({
                     {t('netease.back_to_playlists')}
                 </Button>
             </div>
-            <SongResults fetchPage={fetchPage} title={playlist.name} />
+            <SongResults fetchPage={fetchAll} title={playlist.name} />
         </>
     );
 }
@@ -400,14 +405,14 @@ function SongResults({
     title,
     description,
 }: {
-    fetchPage: (offset: number) => Promise<Page<IMusic.IMusicItem>>;
+    fetchPage: (offset: number, isCancelled: () => boolean) => Promise<Page<IMusic.IMusicItem>>;
     title: string;
     description?: string;
 }) {
     const { t } = useTranslation();
     const [searchValue, setSearchValue] = useState('');
     const query = useDeferredValue(searchValue).trim().toLowerCase();
-    const { page, firstStatus, moreStatus, load } = usePages(fetchPage);
+    const { page, firstStatus, load } = usePages(fetchPage);
     const visible = useMemo(
         () =>
             query
@@ -439,14 +444,7 @@ function SongResults({
                     <span>{page.description || description}</span>
                 </div>
                 {firstStatus === RequestStatus.Done && (
-                    <span>
-                        {t(
-                            page.nextOffset == null
-                                ? 'netease.total_count'
-                                : 'netease.loaded_count',
-                            { count: page.items.length },
-                        )}
-                    </span>
+                    <span>{t('netease.total_count', { count: page.items.length })}</span>
                 )}
             </div>
             <SongToolbar
@@ -458,7 +456,6 @@ function SongResults({
                     if (visible.length) trackPlayer.playMusicWithReplaceQueue(visible);
                 }}
                 disabled={page.items.length === 0}
-                playAllLabel={page.nextOffset == null ? undefined : t('netease.play_loaded')}
             >
                 <Button
                     variant="secondary"
@@ -472,10 +469,7 @@ function SongResults({
                     className="always-enabled"
                     variant="secondary"
                     icon={<RotateCw size={16} />}
-                    disabled={
-                        firstStatus === RequestStatus.Pending ||
-                        moreStatus === RequestStatus.Pending
-                    }
+                    disabled={firstStatus === RequestStatus.Pending}
                     onClick={() => void load(0)}
                 >
                     {t('netease.refresh')}
@@ -494,7 +488,6 @@ function SongResults({
                 )}
                 onRowContextMenu={onSongMenu}
             />
-            <PageMore nextOffset={page.nextOffset} status={moreStatus} load={load} />
         </>
     );
 }

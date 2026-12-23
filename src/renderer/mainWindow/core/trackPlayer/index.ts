@@ -34,6 +34,7 @@ import {
     describeLxFailure,
     LxRuntimeError,
     throwIfLxCancelled,
+    type LxFailure,
     type LxMediaFailure,
 } from '@infra/pluginManager/common/lxRuntime';
 import { findMatchingMusicOnPlugin } from '@infra/tauriBridge/bridges/pluginManager/trackMatcher';
@@ -41,6 +42,16 @@ import appConfig from '@infra/appConfig/renderer';
 import downloadManager from '@infra/downloadManager/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
+import kugouConcept from '@infra/kugouAccount/renderer';
+import subsonic, {
+    getCachedSubsonicArtwork,
+    isSubsonicCoverRef,
+    parseSubsonicPlatform,
+    resolveSubsonicArtwork,
+} from '@infra/subsonic/renderer';
+import requestForwarder from '@infra/requestForwarder/renderer';
+import { conceptQualityToKey, qualityKeyToConcept } from '@infra/kugouAccount/common/playback';
+import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
 import { tauriInvoke, tauriListen } from '@infra/tauriBridge/ipc';
 import { pathToAssetUrl } from '@infra/tauriBridge/bridges/fsUtil';
 import {
@@ -76,7 +87,7 @@ import {
 import PlayQueue from './playQueue';
 import LyricManager from './lyricManager';
 import type { IPlayOptions, IResolvedMediaSource } from './types';
-import type { AudioStreamSpec } from './streamSpec';
+import { parseAudioStreamSpec, type AudioStreamSpec } from './streamSpec';
 import { logPlayback, playbackSessionId, summarizePlaybackError } from './diagnostics';
 import {
     store,
@@ -96,9 +107,14 @@ const TRACK_RESOLVE_BUDGET_MS = 8_000;
 const ACCOUNT_RESOLVE_BUDGET_MS = 2_500;
 const SOURCE_MATCH_TIMEOUT_MS = 4_000;
 const SOURCE_RECOVERY_ATTEMPT_MS = 6_000;
-const NEXT_ADDRESS_LEAD_SECONDS = 8;
+const NEXT_PRELOAD_START_SECONDS = 3;
+const NEXT_ADDRESS_LEAD_SECONDS = 30;
 const NEXT_ADDRESS_BUDGET_MS = 3_000;
-const NEXT_ADDRESS_MAX_AGE_MS = 12_000;
+const NEXT_ADDRESS_MAX_AGE_MS = 60_000;
+/** 预加载整首音频的安全上限与超时（避免极端超大文件或卡死连接占用内存） */
+const PRELOAD_AUDIO_MAX_BYTES = 120 * 1024 * 1024;
+const PRELOAD_AUDIO_TIMEOUT_MS = 3 * 60_000;
+const STREAM_SPEC_HEADER_BYTES = 4_096;
 /** 本地 WMA 首播转码独立预算：不占在线源的 8s/12s，切歌/暂停仍可取消。 */
 const WMA_PREPARE_TIMEOUT_MS = 5 * 60_000;
 const SOURCE_RECOVERY_BUDGET_MS = 90_000;
@@ -107,7 +123,14 @@ const wmaDeps = { invoke: tauriInvoke, toAssetUrl: pathToAssetUrl };
 interface TrackSource {
     media: IResolvedMediaSource;
     music: IMusic.IMusicItem;
-    provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio' | 'local-wma';
+    provider:
+        | 'downloaded'
+        | 'plugin'
+        | 'netease-account'
+        | 'kugou-concept'
+        | 'radio'
+        | 'local-wma'
+        | 'subsonic';
     hash?: string;
     sourceHash?: string;
     alternate?: boolean;
@@ -116,6 +139,38 @@ interface TrackSource {
     requestedQuality?: IMusic.IQualityKey;
     prefetchedAddress?: boolean;
     streamSpec?: AudioStreamSpec | null;
+}
+
+/** 手动切换音质/换源的失败原因，用于界面提示与本地播放日志定位。 */
+export type TrackSwitchFailureReason =
+    | 'busy'
+    | 'invalid'
+    | 'cancelled'
+    | 'quality-unavailable'
+    | 'resolve-failed'
+    | 'start-failed'
+    | 'rollback-failed'
+    | 'blocked';
+
+export interface TrackSwitchResult {
+    ok: boolean;
+    reason?: TrackSwitchFailureReason;
+    /** 脱敏后的取流失败原因（仅 code/status/content） */
+    failure?: LxFailure;
+    /** 失败后原线路的恢复结果 */
+    rollback?: 'restored' | 'paused' | 'cleared' | 'none';
+    requestedQuality?: IMusic.IQualityKey;
+    resolvedQuality?: IMusic.IQualityKey;
+    platform?: string;
+    pluginHash?: string;
+}
+
+/** 只记录脱敏后的失败类别，不把原始异常文本写入日志或界面。 */
+function switchFailureDetail(error: unknown): LxFailure | undefined {
+    if (error instanceof PlaybackStartError) {
+        return error.kind === 'timeout' ? { code: 'timeout' } : undefined;
+    }
+    return describeLxFailure(error);
 }
 
 interface NextAddressAttempt {
@@ -431,16 +486,17 @@ class TrackPlayer {
         // 7. 恢复音频输出设备
         const device = appConfig.getConfigByKey('playMusic.audioOutputDevice');
         if (device?.deviceId) {
-            this.audioController.setSinkId(device.deviceId).catch(() => {});
+            // Chromium 未授予麦克风权限时无法切换到非默认输出设备，
+            // 先确保 Rust 侧已为应用页面预置权限。
+            void tauriInvoke('grant_audio_output_permission')
+                .catch(() => {})
+                .then(() => this.audioController.setSinkId(device.deviceId))
+                .catch(() => {});
         }
 
         // 8. 监听配置变化
         appConfig.onConfigUpdated((patch) => {
-            if (
-                'playMusic.prefetchNextAddress' in patch ||
-                'playMusic.defaultQuality' in patch ||
-                'playMusic.whenQualityMissing' in patch
-            )
+            if ('playMusic.defaultQuality' in patch || 'playMusic.whenQualityMissing' in patch)
                 this.cancelNextAddress();
             if ('playMusic.audioOutputDevice' in patch) {
                 this.audioController
@@ -477,10 +533,7 @@ class TrackPlayer {
         const same = this.playQueue.getCurrentIndex() === index && this.isCurrentMusic(targetSlim);
         const restart = options.restartOnSameMedia !== false;
         const resumeAt = same && !restart ? store.get(progressAtom).currentTime : 0;
-        const prefetched =
-            options.autoAdvanceAt !== undefined && !same
-                ? this.getReadyNextAddress(queue, index)
-                : undefined;
+        const prefetched = !same ? this.takeReadyNextAddress(queue, index) : undefined;
         const task = this.beginPlaybackTask();
         task.autoAdvanceAt = options.autoAdvanceAt;
         // 明确重播 WMA 时重查源文件修订值；普通暂停/继续仍保留正在读取的租约。
@@ -509,7 +562,10 @@ class TrackPlayer {
             typeof this.audioController.fadeOutForSkip === 'function'
         ) {
             await this.audioController.fadeOutForSkip(task.signal);
-            if (!this.isPlaybackTaskActive(task, targetSlim)) return;
+            if (!this.isPlaybackTaskActive(task, targetSlim)) {
+                prefetched?.media.releaseLocalCache?.();
+                return;
+            }
         }
         if (!reuse) {
             this.activeSource = null;
@@ -678,15 +734,52 @@ class TrackPlayer {
         this.audioController.setSpeed(speed);
     }
 
-    async setQuality(quality: IMusic.IQualityKey): Promise<boolean> {
+    async setQuality(quality: IMusic.IQualityKey): Promise<TrackSwitchResult> {
         const current = store.get(currentMusicAtom);
+        const fail = (
+            reason: TrackSwitchFailureReason,
+            extra: Partial<TrackSwitchResult> = {},
+        ): TrackSwitchResult => {
+            const result: TrackSwitchResult = {
+                ok: false,
+                reason,
+                requestedQuality: quality,
+                ...extra,
+            };
+            logPlayback(
+                'quality-switch-failed',
+                {
+                    reason,
+                    requestedQuality: quality,
+                    resolvedQuality: result.resolvedQuality,
+                    rollback: result.rollback,
+                    failure: result.failure,
+                },
+                LogLevel.Warn,
+            );
+            return result;
+        };
         if (!current || isRadioMedia(current) || current.platform === LOCAL_PLUGIN_NAME)
-            return false;
-        if (this.playbackTask || !QUALITY_KEYS.includes(quality)) return false;
+            return fail('invalid');
+        if (this.playbackTask) return fail('busy');
+        if (!QUALITY_KEYS.includes(quality)) return fail('invalid');
         const previous = this.audioController.hasSource ? this.activeSource : null;
         if (previous?.requestedQuality === quality && previous.media.quality === quality) {
             store.set(trackQualityOverrideAtom, quality);
-            return true;
+            logPlayback('quality-switch-success', {
+                quality,
+                reused: true,
+                provider: previous.provider,
+                hash: previous.hash,
+                resolvedQuality: previous.media.quality,
+            });
+            return {
+                ok: true,
+                requestedQuality: quality,
+                resolvedQuality: previous.media.quality,
+                platform: previous.media.sourcePlatform ?? previous.music.platform,
+                pluginHash: previous.provider === 'plugin' ? previous.hash : undefined,
+            };
         }
         const wasPlaying =
             this.audioController.playerState === PlayerState.Playing ||
@@ -697,6 +790,14 @@ class TrackPlayer {
         let position = store.get(progressAtom).currentTime;
         let replaced = false;
         store.set(playerStateAtom, PlayerState.Buffering);
+        logPlayback('quality-switch-start', {
+            actionId: task.id,
+            quality,
+            previousProvider: previous?.provider,
+            previousHash: previous?.hash,
+            previousQuality: previous?.media.quality,
+            playing: wasPlaying,
+        });
         try {
             const source = await withinPlaybackWindow(
                 task,
@@ -708,9 +809,16 @@ class TrackPlayer {
                     });
                 },
             );
+            if (!this.isPlaybackTaskActive(task, current)) return fail('cancelled');
             // 手动指定档位失败时保留原线路，不把自动降档当成切换成功。
-            if (source?.media.quality !== quality || !this.isPlaybackTaskActive(task, current))
-                return false;
+            if (source?.media.quality !== quality) {
+                return fail('quality-unavailable', {
+                    resolvedQuality: source?.media.quality,
+                    platform: source
+                        ? (source.media.sourcePlatform ?? source.music.platform)
+                        : undefined,
+                });
+            }
             task.watchingPreviousSource = false;
             position = task.seekPosition ?? store.get(progressAtom).currentTime;
             replaced = true;
@@ -721,19 +829,32 @@ class TrackPlayer {
                     Infinity,
                     (stage) => this.startTrackSource(source, position, stage.signal),
                 );
-                if (!this.isPlaybackTaskActive(task, current)) return false;
+                if (!this.isPlaybackTaskActive(task, current)) return fail('cancelled');
                 this.commitTrackSource(source, current, task);
             } else {
                 this.loadTrackSource(source, position);
                 store.set(playbackSourceAtom, null);
             }
             store.set(trackQualityOverrideAtom, quality);
-            return true;
+            logPlayback('quality-switch-success', {
+                actionId: task.id,
+                quality,
+                provider: source.provider,
+                hash: source.hash,
+                platform: source.media.sourcePlatform ?? source.music.platform,
+                resolvedQuality: source.media.quality,
+                elapsedMs: Math.round(performance.now() - task.startedAt),
+            });
+            return {
+                ok: true,
+                requestedQuality: quality,
+                resolvedQuality: source.media.quality,
+                platform: source.media.sourcePlatform ?? source.music.platform,
+                pluginHash: source.provider === 'plugin' ? source.hash : undefined,
+            };
         } catch (error) {
-            if (!this.isPlaybackTaskActive(task, current)) return false;
-            if (error instanceof PlaybackStartError && error.kind === 'blocked') {
-                showToast(i18n.t('playback.autoplay_blocked'), { type: 'warn' });
-            }
+            if (!this.isPlaybackTaskActive(task, current)) return fail('cancelled');
+            let rollback: TrackSwitchResult['rollback'] = 'none';
             if (replaced) {
                 const rolledBack =
                     previous &&
@@ -748,20 +869,39 @@ class TrackPlayer {
                         () => true,
                         () => false,
                     ));
-                if (!this.isPlaybackTaskActive(task, current)) return false;
-                if (rolledBack && previous) this.commitTrackSource(previous, current, task);
-                else if (previous) {
+                if (!this.isPlaybackTaskActive(task, current)) return fail('cancelled');
+                if (rolledBack && previous) {
+                    this.commitTrackSource(previous, current, task);
+                    rollback = 'restored';
+                } else if (previous) {
                     this.loadTrackSource(previous, task.seekPosition ?? position);
                     this.audioController.pause();
                     store.set(playbackSourceAtom, null);
                     store.set(playerStateAtom, PlayerState.Paused);
+                    rollback = 'paused';
                 } else {
                     this.audioController.clearSource();
                     this.activeSource = null;
                     store.set(playbackSourceAtom, null);
+                    rollback = 'cleared';
                 }
             }
-            return false;
+            const failure = switchFailureDetail(error);
+            if (error instanceof PlaybackStartError && error.kind === 'blocked') {
+                return fail('blocked', { rollback });
+            }
+            if (!replaced) return fail('resolve-failed', { failure });
+            if (rollback === 'paused' || rollback === 'cleared')
+                return fail('rollback-failed', {
+                    rollback,
+                    failure,
+                    resolvedQuality: previous?.media.quality,
+                });
+            return fail('start-failed', {
+                rollback,
+                failure,
+                resolvedQuality: previous?.media.quality,
+            });
         } finally {
             if (this.playbackTask === task) {
                 this.playbackTask = null;
@@ -780,11 +920,36 @@ class TrackPlayer {
      * 手动换源：把当前歌曲切换到指定插件重新取流，`null` 表示恢复默认链路。
      * 与自动换源的区别是用户主动选择，失败时回滚到原线路，不消耗备源队列。
      */
-    async setPlaybackSource(pluginHash: string | null): Promise<boolean> {
+    async setPlaybackSource(pluginHash: string | null): Promise<TrackSwitchResult> {
         const current = store.get(currentMusicAtom);
+        const requestedQuality = this.getRequestedQuality();
+        const fail = (
+            reason: TrackSwitchFailureReason,
+            extra: Partial<TrackSwitchResult> = {},
+        ): TrackSwitchResult => {
+            const result: TrackSwitchResult = {
+                ok: false,
+                reason,
+                requestedQuality,
+                ...extra,
+            };
+            logPlayback(
+                'source-switch-failed',
+                {
+                    targetHash: pluginHash,
+                    reason,
+                    requestedQuality,
+                    resolvedQuality: result.resolvedQuality,
+                    rollback: result.rollback,
+                    failure: result.failure,
+                },
+                LogLevel.Warn,
+            );
+            return result;
+        };
         if (!current || isRadioMedia(current) || current.platform === LOCAL_PLUGIN_NAME)
-            return false;
-        if (this.playbackTask) return false;
+            return fail('invalid');
+        if (this.playbackTask) return fail('busy');
         const plugin = pluginHash ? pluginManager.getPluginByHash(pluginHash) : undefined;
         if (
             pluginHash &&
@@ -792,7 +957,7 @@ class TrackPlayer {
                 plugin.platform === LOCAL_PLUGIN_NAME ||
                 !plugin.supportedMethod.includes('getMediaSource'))
         )
-            return false;
+            return fail('invalid');
 
         const previous = this.audioController.hasSource ? this.activeSource : null;
         // 已经在该插件线路上时只记录选中态，不重复取流。
@@ -800,9 +965,24 @@ class TrackPlayer {
             previous.manual = true;
             if (this.announcedSource === previous)
                 this.markPlaybackSource(previous, current.platform, false);
-            return true;
+            logPlayback('source-switch-success', {
+                targetHash: pluginHash,
+                reused: true,
+                provider: previous.provider,
+                hash: previous.hash,
+                platform: previous.media.sourcePlatform ?? previous.music.platform,
+                requestedQuality,
+                resolvedQuality: previous.media.quality,
+            });
+            return {
+                ok: true,
+                requestedQuality,
+                resolvedQuality: previous.media.quality,
+                platform: previous.media.sourcePlatform ?? previous.music.platform,
+                pluginHash: previous.hash,
+            };
         }
-        const quality = this.getRequestedQuality();
+        const quality = requestedQuality;
         const wasPlaying =
             this.audioController.playerState === PlayerState.Playing ||
             this.audioController.playerState === PlayerState.Buffering;
@@ -813,6 +993,15 @@ class TrackPlayer {
         let position = store.get(progressAtom).currentTime;
         let replaced = false;
         store.set(playerStateAtom, PlayerState.Buffering);
+        logPlayback('source-switch-start', {
+            actionId: task.id,
+            targetHash: pluginHash,
+            requestedQuality: quality,
+            previousProvider: previous?.provider,
+            previousHash: previous?.hash,
+            previousQuality: previous?.media.quality,
+            playing: wasPlaying,
+        });
         try {
             const source = await withinPlaybackWindow(
                 task,
@@ -823,7 +1012,8 @@ class TrackPlayer {
                     return this.resolveManualPluginSource(music, plugin, quality, stage);
                 },
             );
-            if (!source || !this.isPlaybackTaskActive(task, current)) return false;
+            if (!this.isPlaybackTaskActive(task, current)) return fail('cancelled');
+            if (!source) return fail('resolve-failed', { failure: { code: 'no-url' } });
             source.manual = pluginHash != null;
             task.watchingPreviousSource = false;
             position = task.seekPosition ?? store.get(progressAtom).currentTime;
@@ -834,19 +1024,33 @@ class TrackPlayer {
                     Infinity,
                     (stage) => this.startTrackSource(source, position, stage.signal),
                 );
-                if (!this.isPlaybackTaskActive(task, current)) return false;
+                if (!this.isPlaybackTaskActive(task, current)) return fail('cancelled');
                 this.commitTrackSource(source, current, task);
             } else {
                 // 暂停时只装载线路，不自动出声，恢复后沿用该线路。
                 this.loadTrackSource(source, position);
                 this.markPlaybackSource(source, current.platform, false);
             }
-            return true;
+            logPlayback('source-switch-success', {
+                actionId: task.id,
+                targetHash: pluginHash,
+                provider: source.provider,
+                hash: source.hash,
+                platform: source.media.sourcePlatform ?? source.music.platform,
+                requestedQuality: source.requestedQuality ?? quality,
+                resolvedQuality: source.media.quality,
+                elapsedMs: Math.round(performance.now() - task.startedAt),
+            });
+            return {
+                ok: true,
+                requestedQuality: source.requestedQuality ?? quality,
+                resolvedQuality: source.media.quality,
+                platform: source.media.sourcePlatform ?? source.music.platform,
+                pluginHash: source.provider === 'plugin' ? source.hash : undefined,
+            };
         } catch (error) {
-            if (!this.isPlaybackTaskActive(task, current)) return false;
-            if (error instanceof PlaybackStartError && error.kind === 'blocked') {
-                showToast(i18n.t('playback.autoplay_blocked'), { type: 'warn' });
-            }
+            if (!this.isPlaybackTaskActive(task, current)) return fail('cancelled');
+            let rollback: TrackSwitchResult['rollback'] = 'none';
             if (replaced) {
                 const rolledBack =
                     previous &&
@@ -861,20 +1065,39 @@ class TrackPlayer {
                         () => true,
                         () => false,
                     ));
-                if (!this.isPlaybackTaskActive(task, current)) return false;
-                if (rolledBack && previous) this.commitTrackSource(previous, current, task);
-                else if (previous) {
+                if (!this.isPlaybackTaskActive(task, current)) return fail('cancelled');
+                if (rolledBack && previous) {
+                    this.commitTrackSource(previous, current, task);
+                    rollback = 'restored';
+                } else if (previous) {
                     this.loadTrackSource(previous, task.seekPosition ?? position);
                     this.audioController.pause();
                     store.set(playbackSourceAtom, null);
                     store.set(playerStateAtom, PlayerState.Paused);
+                    rollback = 'paused';
                 } else {
                     this.audioController.clearSource();
                     this.activeSource = null;
                     store.set(playbackSourceAtom, null);
+                    rollback = 'cleared';
                 }
             }
-            return false;
+            const failure = switchFailureDetail(error);
+            if (error instanceof PlaybackStartError && error.kind === 'blocked') {
+                return fail('blocked', { rollback });
+            }
+            if (!replaced) return fail('resolve-failed', { failure });
+            if (rollback === 'paused' || rollback === 'cleared')
+                return fail('rollback-failed', {
+                    rollback,
+                    failure,
+                    resolvedQuality: previous?.media.quality,
+                });
+            return fail('start-failed', {
+                rollback,
+                failure,
+                resolvedQuality: previous?.media.quality,
+            });
         } finally {
             if (this.playbackTask === task) {
                 this.playbackTask = null;
@@ -943,13 +1166,19 @@ class TrackPlayer {
     }
 
     /** 手动更换或内嵌封面后，立即刷新当前播放曲目的封面显示 */
-    updateCurrentMusicArtwork(musicItem: IMedia.IMediaBase, artwork: string): void {
+    updateCurrentMusicArtwork(musicItem: IMedia.IMediaBase, artwork: string, persist = true): void {
         if (!this.isCurrentMusic(musicItem)) return;
         const current = store.get(currentMusicAtom);
         if (!current) return;
         const savedRaw = syncKV.get('player.currentMusic');
         const raw = savedRaw && isSameMedia(savedRaw, current) ? savedRaw : current;
-        this.setCurrentMusic({ ...raw, artwork } as IMusic.IMusicItem, false);
+        const next = { ...raw, artwork } as IMusic.IMusicItem;
+        if (persist) {
+            this.setCurrentMusic(next, false);
+        } else {
+            // 仅更新内存展示态，避免把音乐服务器封面的 base64 data URL 写入 localStorage
+            store.set(currentMusicAtom, musicItemToSlim(next));
+        }
     }
 
     /** 本地音乐标签写入后，同步当前播放器的标题、音乐人与专辑显示。 */
@@ -1225,17 +1454,20 @@ class TrackPlayer {
     }
 
     private cancelNextAddress(): void {
-        this.nextAddress?.controller.abort();
+        const attempt = this.nextAddress;
         this.nextAddress = null;
+        if (!attempt) return;
+        attempt.controller.abort();
+        attempt.ready?.media.releaseLocalCache?.();
+        attempt.ready = undefined;
     }
 
-    private getReadyNextAddress(
+    private takeReadyNextAddress(
         queue: readonly IMusicItemSlim[],
         index: number,
     ): TrackSource | undefined {
         const attempt = this.nextAddress;
         if (
-            appConfig.getConfigByKey('playMusic.prefetchNextAddress') !== true ||
             !attempt?.ready ||
             attempt.queue !== queue ||
             attempt.fromIndex !== this.playQueue.getCurrentIndex() ||
@@ -1245,7 +1477,188 @@ class TrackPlayer {
             performance.now() > attempt.expiresAt
         )
             return undefined;
-        return attempt.ready;
+        const ready = attempt.ready;
+        attempt.ready = undefined;
+        this.nextAddress = null;
+        // 若仍在后台补全整首 Blob，立即中止下载；已完成的 Blob 归属权转移给本次播放
+        attempt.controller.abort();
+        return ready;
+    }
+
+    private preloadNextArtwork(artwork: string | null | undefined, signal: AbortSignal): void {
+        if (!artwork || signal.aborted) return;
+        if (isSubsonicCoverRef(artwork)) {
+            void resolveSubsonicArtwork(artwork, { size: 512, signal });
+            return;
+        }
+        if (typeof Image === 'function' && /^https?:\/\//i.test(artwork)) {
+            const img = new Image();
+            const onAbort = () => {
+                img.src = '';
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+            img.onload = img.onerror = () => signal.removeEventListener('abort', onAbort);
+            img.src = artwork;
+        }
+    }
+
+    private buildMediaHeaders(source: IResolvedMediaSource): Record<string, string> | undefined {
+        const headers: Record<string, string> = {};
+        if (source.headers) Object.assign(headers, source.headers);
+        if (source.userAgent) headers['User-Agent'] = source.userAgent;
+        return Object.keys(headers).length > 0 ? headers : undefined;
+    }
+
+    private isHlsMediaUrl(source: IResolvedMediaSource): boolean {
+        const url = source.url ?? '';
+        const format = (source as { format?: string }).format;
+        return format === 'hls' || /\.m3u8(?:$|[?#])/i.test(url);
+    }
+
+    private async preloadFullAudioBlob(
+        source: TrackSource,
+        parentSignal: AbortSignal,
+    ): Promise<{
+        blobUrl: string;
+        releaseLocalCache: () => void;
+        streamSpec: AudioStreamSpec | null;
+    } | null> {
+        const rawUrl = source.media.url;
+        if (
+            !rawUrl ||
+            parentSignal.aborted ||
+            typeof fetch !== 'function' ||
+            typeof URL?.createObjectURL !== 'function' ||
+            typeof Blob !== 'function' ||
+            rawUrl.startsWith('blob:') ||
+            rawUrl.startsWith('data:') ||
+            this.isHlsMediaUrl(source.media)
+        )
+            return null;
+
+        let targetUrl = rawUrl;
+        const headers = this.buildMediaHeaders(source.media);
+        if (
+            typeof requestForwarder.isProxyRequired === 'function' &&
+            requestForwarder.isProxyRequired(rawUrl)
+        ) {
+            if (typeof requestForwarder.isReady !== 'function' || !requestForwarder.isReady())
+                return null;
+            targetUrl = requestForwarder.buildProxyUrl(rawUrl, headers);
+        }
+
+        const controller = new AbortController();
+        const onParentAbort = () => controller.abort();
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+        const timer = setTimeout(() => controller.abort(), PRELOAD_AUDIO_TIMEOUT_MS);
+
+        try {
+            const response = await fetch(targetUrl, {
+                method: 'GET',
+                signal: controller.signal,
+            });
+            if (!response.ok || controller.signal.aborted) return null;
+
+            const contentType = (response.headers?.get('content-type') ?? '').toLowerCase();
+            if (
+                contentType.includes('text/html') ||
+                contentType.includes('application/json') ||
+                contentType.includes('mpegurl')
+            )
+                return null;
+
+            const contentLengthRaw = response.headers?.get('content-length');
+            const contentLength = contentLengthRaw ? Number(contentLengthRaw) : NaN;
+            if (Number.isFinite(contentLength) && contentLength > PRELOAD_AUDIO_MAX_BYTES)
+                return null;
+
+            let blob: Blob;
+            const reader = response.body?.getReader?.();
+            if (reader) {
+                const chunks: BlobPart[] = [];
+                let received = 0;
+                try {
+                    while (!controller.signal.aborted) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+                        if (!value?.byteLength) continue;
+                        received += value.byteLength;
+                        if (received > PRELOAD_AUDIO_MAX_BYTES) {
+                            void reader.cancel().catch(() => {});
+                            return null;
+                        }
+                        chunks.push(
+                            value.buffer.slice(
+                                value.byteOffset,
+                                value.byteOffset + value.byteLength,
+                            ) as ArrayBuffer,
+                        );
+                    }
+                } catch {
+                    void reader.cancel().catch(() => {});
+                    return null;
+                }
+                if (controller.signal.aborted || received === 0) return null;
+                const mime =
+                    contentType.startsWith('audio/') || contentType.startsWith('video/mp4')
+                        ? contentType.split(';')[0].trim()
+                        : undefined;
+                blob = new Blob(chunks, mime ? { type: mime } : undefined);
+            } else {
+                const fetched = await response.blob();
+                if (
+                    controller.signal.aborted ||
+                    fetched.size === 0 ||
+                    fetched.size > PRELOAD_AUDIO_MAX_BYTES
+                )
+                    return null;
+                blob = fetched;
+            }
+
+            let streamSpec: AudioStreamSpec | null = null;
+            try {
+                const head = await blob.slice(0, STREAM_SPEC_HEADER_BYTES).arrayBuffer();
+                streamSpec = parseAudioStreamSpec(new Uint8Array(head));
+            } catch {
+                streamSpec = null;
+            }
+
+            if (parentSignal.aborted) return null;
+            const blobUrl = URL.createObjectURL(blob);
+            let released = false;
+            const releaseLocalCache = () => {
+                if (released) return;
+                released = true;
+                URL.revokeObjectURL(blobUrl);
+            };
+            return { blobUrl, releaseLocalCache, streamSpec };
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+            parentSignal.removeEventListener('abort', onParentAbort);
+        }
+    }
+
+    private attachFullAudioPreload(attempt: NextAddressAttempt, source: TrackSource): void {
+        void this.preloadFullAudioBlob(source, attempt.controller.signal).then((preloaded) => {
+            if (!preloaded) return;
+            if (this.nextAddress !== attempt || attempt.controller.signal.aborted) {
+                preloaded.releaseLocalCache();
+                return;
+            }
+            attempt.ready = {
+                ...source,
+                media: {
+                    ...source.media,
+                    url: preloaded.blobUrl,
+                    releaseLocalCache: preloaded.releaseLocalCache,
+                },
+                streamSpec: preloaded.streamSpec ?? source.streamSpec,
+                prefetchedAddress: true,
+            };
+            attempt.expiresAt = Infinity;
+        });
     }
 
     private maybePrepareNextAddress({
@@ -1258,19 +1671,20 @@ class TrackPlayer {
         if (
             this.nextAddress ||
             this.playbackTask ||
-            appConfig.getConfigByKey('playMusic.prefetchNextAddress') !== true ||
             store.get(repeatModeAtom) === RepeatMode.Loop ||
             this.audioController.playerState !== PlayerState.Playing ||
             !this.activeSource ||
             this.activeSource !== this.announcedSource ||
             isRadioMedia(store.get(currentMusicAtom)) ||
-            !Number.isFinite(duration) ||
             !Number.isFinite(currentTime) ||
-            duration <= NEXT_ADDRESS_LEAD_SECONDS ||
-            currentTime >= duration ||
-            duration - currentTime > NEXT_ADDRESS_LEAD_SECONDS
+            currentTime < 0 ||
+            (Number.isFinite(duration) && currentTime >= duration)
         )
             return;
+        const shouldPrepare =
+            currentTime >= NEXT_PRELOAD_START_SECONDS ||
+            (Number.isFinite(duration) && duration - currentTime <= NEXT_ADDRESS_LEAD_SECONDS);
+        if (!shouldPrepare) return;
         const queue = this.playQueue.queue;
         const fromIndex = this.playQueue.getCurrentIndex();
         const targetIndex = this.playQueue.getNextIndex();
@@ -1285,15 +1699,17 @@ class TrackPlayer {
         )
             return;
 
-        const plugin = this.getPreferredPlugin(track.platform);
-        if (!plugin || plugin.platform === LOCAL_PLUGIN_NAME) return;
+        const subsonicAccountId = parseSubsonicPlatform(track.platform);
+        const plugin = subsonicAccountId ? undefined : this.getPreferredPlugin(track.platform);
+        if (!subsonicAccountId && (!plugin || plugin.platform === LOCAL_PLUGIN_NAME)) return;
+
         const attempt: NextAddressAttempt = {
             queue,
             fromIndex,
             targetIndex,
             quality: this.getDefaultQuality(),
             fallbackOrder: this.getQualityFallbackOrder(),
-            expiresAt: performance.now() + NEXT_ADDRESS_MAX_AGE_MS,
+            expiresAt: subsonicAccountId ? Infinity : performance.now() + NEXT_ADDRESS_MAX_AGE_MS,
             controller: new AbortController(),
         };
         this.nextAddress = attempt;
@@ -1301,11 +1717,46 @@ class TrackPlayer {
             deadline: performance.now() + NEXT_ADDRESS_BUDGET_MS,
             signal: attempt.controller.signal,
         };
-        // 只解析预定插件的地址，不调用账号、清理下载记录、尝试跨平台或加载音频。
+
+        if (subsonicAccountId) {
+            void withinPlaybackWindow(window, NEXT_ADDRESS_BUDGET_MS, async (stage) => {
+                const music = await this.getPlayableMusicItem(track);
+                throwIfLxCancelled(stage.signal);
+                this.preloadNextArtwork(music.artwork, stage.signal);
+                void this.lyricManager.prefetchLyric?.(music);
+                const url = await subsonic.streamUrl(subsonicAccountId, String(music.id));
+                throwIfLxCancelled(stage.signal);
+                return {
+                    media: { url, quality: attempt.quality },
+                    music,
+                    provider: 'subsonic' as const,
+                    requestedQuality: attempt.quality,
+                };
+            }).then(
+                (source) => {
+                    if (
+                        this.nextAddress === attempt &&
+                        !attempt.controller.signal.aborted &&
+                        source.provider === 'subsonic' &&
+                        isSameMedia(source.music, track)
+                    ) {
+                        const ready: TrackSource = { ...source, prefetchedAddress: true };
+                        attempt.ready = ready;
+                        this.attachFullAudioPreload(attempt, ready);
+                    }
+                },
+                () => {},
+            );
+            return;
+        }
+
+        // 在线洛雪歌曲：先取地址、封面与歌词，随后后台预下载整首音频到 Blob；不调用账号或跨平台兜底。
         void withinPlaybackWindow(window, NEXT_ADDRESS_BUDGET_MS, async (stage) => {
             const music = await this.getPlayableMusicItem(track);
             throwIfLxCancelled(stage.signal);
-            return this.resolvePluginSource(music, attempt.quality, plugin.hash, stage, {
+            this.preloadNextArtwork(music.artwork, stage.signal);
+            void this.lyricManager.prefetchLyric?.(music);
+            return this.resolvePluginSource(music, attempt.quality, plugin!.hash, stage, {
                 exactSource: true,
                 retryTransient: false,
             });
@@ -1314,10 +1765,12 @@ class TrackPlayer {
                 if (
                     this.nextAddress === attempt &&
                     !attempt.controller.signal.aborted &&
-                    source.hash === plugin.hash &&
+                    source.hash === plugin!.hash &&
                     isSameMedia(source.music, track)
                 ) {
-                    attempt.ready = { ...source, prefetchedAddress: true };
+                    const ready: TrackSource = { ...source, prefetchedAddress: true };
+                    attempt.ready = ready;
+                    this.attachFullAudioPreload(attempt, ready);
                 }
             },
             () => {},
@@ -1364,9 +1817,11 @@ class TrackPlayer {
         const preparedWma = wma.state === 'ready' ? wma.source : null;
         if (!this.isPlaybackTaskActive(task, track) || wma.state === 'cancelled') {
             preparedWma?.media.releaseLocalCache?.();
+            options.prefetched?.media.releaseLocalCache?.();
             return;
         }
         if (wma.state === 'failed') {
+            options.prefetched?.media.releaseLocalCache?.();
             this.playbackTask = null;
             task.controller.abort();
             this.finishPlaybackFailure(task, track, {
@@ -1387,6 +1842,7 @@ class TrackPlayer {
             options.reuse?.provider !== 'downloaded' &&
             options.failure?.source.provider !== 'downloaded';
         let preparedSourceHandedOff = false;
+        let prefetchedHandedOff = false;
         if (preparedWma) {
             // 转码耗时不计入起播预算，转码完成后重新给媒体起播留足时间。
             task.deadline = performance.now() + PLAYBACK_BUDGET_MS;
@@ -1413,7 +1869,13 @@ class TrackPlayer {
                       if (this.activeSource?.provider === 'downloaded') return [];
                       const music = await loadTrack();
                       throwIfLxCancelled(stage.signal);
-                      return this.alternativeSourceGroups(music, task, canTry, initialHash);
+                      return this.alternativeSourceGroups(
+                          music,
+                          task,
+                          canTry,
+                          initialHash,
+                          requestedQuality,
+                      );
                   }
                 : undefined,
             primarySourceGroupKey: shouldRecover
@@ -1492,6 +1954,7 @@ class TrackPlayer {
                 }
                 throwIfLxCancelled(stage.signal);
                 if (source === preparedWma) preparedSourceHandedOff = true;
+                if (source === options.prefetched) prefetchedHandedOff = true;
                 return this.startTrackSource(
                     source,
                     task.seekPosition ?? options.resumeAt,
@@ -1500,6 +1963,7 @@ class TrackPlayer {
             },
         }).finally(() => {
             if (!preparedSourceHandedOff) preparedWma?.media.releaseLocalCache?.();
+            if (!prefetchedHandedOff) options.prefetched?.media.releaseLocalCache?.();
         });
 
         if (!this.isPlaybackTaskActive(task, track) || result.status === 'cancelled') return;
@@ -1514,6 +1978,7 @@ class TrackPlayer {
                 ? result.source.music
                 : originalMusic;
             this.setCurrentMusic(music, !options.reuse && !options.failure);
+            this.hydrateSubsonicArtwork(music);
             if (this.historyPending) {
                 this.historyPending = false;
                 void addToRecentlyPlayed(music).catch(() => {});
@@ -1731,6 +2196,7 @@ class TrackPlayer {
         task: PlaybackTask,
         canTry: (hash: string) => boolean,
         primaryHash?: string,
+        requestedQuality: IMusic.IQualityKey = this.getRequestedQuality(),
     ): PlaybackSourceGroup<TrackSource>[] {
         const original = pluginManager.getPluginByPlatform(music.platform);
         const sameCatalog = (plugin: IPlugin.IPluginDelegate) =>
@@ -1787,6 +2253,7 @@ class TrackPlayer {
                     sourceHash,
                     stage: 'resolve',
                     sameCatalog: sameCatalog(plugin),
+                    requestedQuality,
                 });
                 try {
                     const candidate = sameCatalog(plugin)
@@ -1807,15 +2274,23 @@ class TrackPlayer {
                         window,
                         SOURCE_RECOVERY_ATTEMPT_MS,
                         (stage) =>
-                            this.resolvePluginSource(candidate, 'standard', plugin.hash, stage, {
-                                exactSource: true,
-                            }),
+                            this.resolvePluginSource(
+                                candidate,
+                                requestedQuality,
+                                plugin.hash,
+                                stage,
+                                {
+                                    exactSource: true,
+                                },
+                            ),
                     );
                     logPlayback('retry-source-ready', {
                         actionId: task.id,
                         hash: plugin.hash,
                         sourceHash,
                         stage: 'resolve',
+                        requestedQuality,
+                        resolvedQuality: source.media.quality,
                         elapsedMs: Math.round(performance.now() - startedAt),
                     });
                     return { ...source, alternate: true };
@@ -1890,6 +2365,21 @@ class TrackPlayer {
             const result = await neteaseAccount.getMusicUrl(String(source.music.id), quality);
             return result?.url ? { ...source, media: { ...source.media, ...result } } : null;
         }
+        if (source.provider === 'kugou-concept') {
+            const conceptQuality = qualityKeyToConcept(quality);
+            const stream = await kugouConcept.resolveStream(source.music, conceptQuality);
+            const url = stream.urls[0];
+            return url
+                ? {
+                      ...source,
+                      media: {
+                          ...source.media,
+                          url,
+                          quality: conceptQualityToKey(stream.quality),
+                      },
+                  }
+                : null;
+        }
         if (!source.hash) return null;
         const refreshed = await this.resolvePluginSource(
             source.music,
@@ -1936,6 +2426,16 @@ class TrackPlayer {
             manual: source.manual === true,
         });
         if (!announce) return;
+        // 自动换源可能按配置回退到较低档位，提示里明确展示实际降档。
+        const requestedQuality = source.requestedQuality;
+        const resolvedQuality = source.media.quality;
+        const downgradeDescription =
+            requestedQuality && resolvedQuality && requestedQuality !== resolvedQuality
+                ? (i18n.t('playback.source_quality_downgraded', {
+                      requested: i18n.t(`quality.${requestedQuality}`),
+                      resolved: i18n.t(`quality.${resolvedQuality}`),
+                  }) as string)
+                : undefined;
         // 手动换源是用户主动选择，不再弹「已自动切换」的提示。
         if (fallback && !source.manual) {
             showToast(
@@ -1943,10 +2443,12 @@ class TrackPlayer {
                     original: originalPlatform,
                     platform,
                 }) as string,
-                { type: 'warn', duration: 5000 },
+                { type: 'warn', duration: 5000, description: downgradeDescription },
             );
         } else if (source.alternate) {
-            showToast(i18n.t('playback.source_same_catalog_toast'));
+            showToast(i18n.t('playback.source_same_catalog_toast'), {
+                description: downgradeDescription,
+            });
         }
     }
 
@@ -1959,11 +2461,13 @@ class TrackPlayer {
         musicItem: IMusic.IMusicItem,
         updateHistory = false,
     ): Promise<void> {
+        // 音乐服务器曲目信息已由服务端返回，不走插件 getMusicInfo，避免覆盖已解析封面
+        if (parseSubsonicPlatform(musicItem.platform)) return;
         const actionId = this.playbackActionId;
         const localPath = await this.resolveEnrichLocalPath(musicItem);
 
         const onlineInfoPromise =
-            musicItem.platform !== LOCAL_PLUGIN_NAME
+            musicItem.platform !== LOCAL_PLUGIN_NAME && musicItem.platform !== KUGOU_CONCEPT_SOURCE
                 ? pluginManager
                       .callPluginMethod({
                           platform: musicItem.platform,
@@ -2087,13 +2591,35 @@ class TrackPlayer {
      * @param fetchLyric 默认 true；元数据更新时传 false 避免重复加载
      */
     private setCurrentMusic(musicItem: IMusic.IMusicItem, fetchLyric = true): void {
-        store.set(currentMusicAtom, musicItemToSlim(musicItem));
+        const displayMusic = isSubsonicCoverRef(musicItem.artwork)
+            ? {
+                  ...musicItem,
+                  artwork: getCachedSubsonicArtwork(musicItem.artwork, 512) ?? musicItem.artwork,
+              }
+            : musicItem;
+        store.set(currentMusicAtom, musicItemToSlim(displayMusic));
         syncKV.set('player.currentMusic', musicItem);
         if (isRadioMedia(musicItem)) {
             this.lyricManager.reset();
         } else if (fetchLyric) {
             this.lyricManager.fetchLyric(musicItem);
         }
+    }
+
+    /** 仅更新当前曲目的内存封面，避免提前完成被 isCurrentMusic 丢弃或污染持久化存储 */
+    private hydrateSubsonicArtwork(music: IMusic.IMusicItem): void {
+        if (!isSubsonicCoverRef(music.artwork)) return;
+        const coverRef = music.artwork;
+        const cached = getCachedSubsonicArtwork(coverRef, 512);
+        if (cached) {
+            this.updateCurrentMusicArtwork(music, cached, false);
+            return;
+        }
+        void resolveSubsonicArtwork(coverRef, { size: 512 }).then((resolved) => {
+            if (resolved && this.isCurrentMusic(music)) {
+                this.updateCurrentMusicArtwork(music, resolved, false);
+            }
+        });
     }
 
     private resetProgress(): void {
@@ -2137,6 +2663,7 @@ class TrackPlayer {
             if (source && !controller.signal.aborted && this.isCurrentMusic(savedMusic)) {
                 // 启动时只预加载，不把地址就绪当作已切换或已播放。
                 this.loadTrackSource(source, savedProgress);
+                this.hydrateSubsonicArtwork(source.music);
             }
         } catch (error) {
             if (!controller.signal.aborted) {
@@ -2206,6 +2733,29 @@ class TrackPlayer {
                     ? { media: { ...stream, publicOnly: true }, music, provider: 'radio' }
                     : null;
             }
+            const subsonicAccountId = parseSubsonicPlatform(music.platform);
+            if (subsonicAccountId) {
+                const prefetched = options.prefetched;
+                if (
+                    prefetched?.provider === 'subsonic' &&
+                    prefetched.requestedQuality === quality &&
+                    isSameMedia(prefetched.music, music)
+                ) {
+                    return prefetched;
+                }
+                const url = await subsonic.streamUrl(subsonicAccountId, String(music.id));
+                throwIfLxCancelled(stage.signal);
+                // 预先触发高清封面拉取（共享去重缓存），待 setCurrentMusic 生效后再统一回填展示态
+                if (isSubsonicCoverRef(music.artwork)) {
+                    void resolveSubsonicArtwork(music.artwork, { size: 512 });
+                }
+                return {
+                    media: { url, quality },
+                    music,
+                    provider: 'subsonic',
+                    requestedQuality: quality,
+                };
+            }
             const local = await this.tryLocalSource(
                 music,
                 options.explicitQuality ? quality : undefined,
@@ -2213,6 +2763,33 @@ class TrackPlayer {
             );
             if (local)
                 return { media: local, music, provider: 'downloaded', requestedQuality: quality };
+            if (music.platform === KUGOU_CONCEPT_SOURCE) {
+                try {
+                    // 概念版有独立音质偏好；只有用户本次显式切换音质时才覆盖该偏好。
+                    const conceptQuality = options.explicitQuality
+                        ? qualityKeyToConcept(quality)
+                        : kugouConcept.getPlaybackQuality();
+                    const stream = await kugouConcept.resolveStream(music, conceptQuality);
+                    const url = stream.urls[0];
+                    if (!url) throw new Error('酷狗未返回可播放的音频地址');
+                    return {
+                        media: { url, quality: conceptQualityToKey(stream.quality) },
+                        music,
+                        provider: 'kugou-concept',
+                        requestedQuality: conceptQualityToKey(conceptQuality),
+                    };
+                } catch (error) {
+                    if (!stage.signal.aborted) {
+                        logPlayback(
+                            'resolve-kugou-concept-failed',
+                            { failure: describeLxFailure(error) },
+                            LogLevel.Warn,
+                        );
+                    }
+                    throw error;
+                }
+            }
+            let accountFallback: TrackSource | null = null;
             if (music.platform === 'wy') {
                 const account = await withinPlaybackWindow(stage, ACCOUNT_RESOLVE_BUDGET_MS, () =>
                     neteaseAccount.getMusicUrl(String(music.id), quality),
@@ -2226,19 +2803,38 @@ class TrackPlayer {
                     return null;
                 });
                 if (account?.url && (!options.explicitQuality || account.quality === quality)) {
-                    return {
+                    accountFallback = {
                         media: account,
                         music,
                         provider: 'netease-account',
                         requestedQuality: quality,
                     };
+                    const requestedRank = QUALITY_KEYS.indexOf(quality);
+                    const accountRank = QUALITY_KEYS.indexOf(account.quality);
+                    // 网易云账号接口可能静默降档；先让用户选中的音源尝试更高档，
+                    // 账号直链保留为该音源不可用时的低音质保底。
+                    if (
+                        options.explicitQuality ||
+                        requestedRank < 0 ||
+                        accountRank < 0 ||
+                        accountRank >= requestedRank
+                    ) {
+                        return accountFallback;
+                    }
                 }
             }
             throwIfLxCancelled(stage.signal);
             const plugin = this.getPreferredPlugin(music.platform);
             if (!plugin) {
+                if (accountFallback) return accountFallback;
                 throw new LxRuntimeError({ code: 'plugin-not-found' });
             }
+            const shouldKeepAccountFallback = (candidate: TrackSource): boolean => {
+                if (!accountFallback) return false;
+                const accountRank = QUALITY_KEYS.indexOf(accountFallback.media.quality ?? quality);
+                const candidateRank = QUALITY_KEYS.indexOf(candidate.media.quality ?? quality);
+                return accountRank >= 0 && candidateRank >= 0 && candidateRank <= accountRank;
+            };
             const prefetched = options.prefetched;
             if (
                 prefetched?.hash === plugin.hash &&
@@ -2246,12 +2842,23 @@ class TrackPlayer {
                 isSameMedia(prefetched.music, music)
             ) {
                 options.onPluginAttempt?.(plugin.hash);
+                if (accountFallback && shouldKeepAccountFallback(prefetched))
+                    return accountFallback;
                 return prefetched;
             }
-            return this.resolvePluginSource(music, quality, plugin.hash, stage, {
-                onPluginAttempt: options.onPluginAttempt,
-                fixedQuality: options.explicitQuality && music.platform !== LOCAL_PLUGIN_NAME,
-            });
+            try {
+                const source = await this.resolvePluginSource(music, quality, plugin.hash, stage, {
+                    onPluginAttempt: options.onPluginAttempt,
+                    fixedQuality: options.explicitQuality && music.platform !== LOCAL_PLUGIN_NAME,
+                });
+                return accountFallback && shouldKeepAccountFallback(source)
+                    ? accountFallback
+                    : source;
+            } catch (error) {
+                throwIfLxCancelled(stage.signal);
+                if (accountFallback) return accountFallback;
+                throw error;
+            }
         });
     }
 

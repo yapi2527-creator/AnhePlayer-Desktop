@@ -10,7 +10,6 @@ const defaultAppConfig: IAppConfig = {
     '$schema-version': 1,
     'playMusic.whenQualityMissing': 'lower',
     'playMusic.defaultQuality': 'standard',
-    'playMusic.prefetchNextAddress': false,
     'playMusic.clickMusicList': 'replace',
     'playMusic.caseSensitiveInSearch': false,
     'playMusic.whenDeviceRemoved': 'play',
@@ -30,6 +29,8 @@ const defaultAppConfig: IAppConfig = {
     'download.defaultQuality': 'standard',
     'download.whenQualityMissing': 'lower',
     'download.filenameFormat': 'title-artist',
+    'kugou.lxDownloadSourceHash': '',
+    'kugou.lxDownloadQuality': '',
     'lyric.enableDesktopLyric': false,
     'lyric.enableEffects': false,
     'lyric.alwaysOnTop': true,
@@ -43,14 +44,24 @@ const defaultAppConfig: IAppConfig = {
     'shortCut.enableGlobal': false,
     'download.concurrency': 5,
     'normal.musicListHideColumns': ['duration'],
+    // 本地音乐沿用移动端默认：按入库时间倒序展示
+    'localMusic.sortBy': 'createdAt',
+    'localMusic.sortDescending': true,
     'backup.resumeBehavior': 'append',
     'backup.webdav.autoSync': false,
+    'backup.webdav.syncSongs': true,
+    'backup.webdav.syncRadio': true,
+    'backup.webdav.syncOnlinePlaylists': true,
+    'backup.webdav.syncLxSources': false,
     'normal.language': 'zh-CN',
     'customize.brandName': '',
     'customize.startupPage': 'favorite',
     // 第三方音乐账号入口默认隐藏；网易云与电台保持原有默认可见
-    'customize.hiddenNavItems': ['qq-music', 'qishui-music'],
+    'customize.hiddenNavItems': ['qq-music', 'kugou-music', 'qishui-music'],
     'customize.hiddenNavDefaultsApplied': false,
+    // 分批上线的账号入口分别迁移，兼容已经完成旧版默认入口升级的用户
+    'customize.hiddenKugouNavApplied': false,
+    'customize.hiddenQishuiNavApplied': false,
     // 默认保留模糊观感；开启后走 global.scss 的 :root.no-blur 降级
     'customize.reduceBlur': false,
     // 默认直连；用户可在设置 → 网络里手动填写 HTTP 代理

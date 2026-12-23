@@ -6,6 +6,7 @@ import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import appConfig from '@infra/appConfig/renderer';
+import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import { normalizeRadioCountryCode, normalizeRadioMode } from '@common/radioBrowser';
 import { DOMESTIC_RADIO_REGIONS, normalizeDomesticRegion } from '@infra/radio/domesticCatalog';
 import type { IRadioBrowserFacets } from '@infra/radioBrowser/renderer';
@@ -27,9 +28,6 @@ import {
 export function PlaybackSection() {
     const { t } = useTranslation();
     const [defaultQuality, setDefaultQuality] = useConfigValue('playMusic.defaultQuality');
-    const [prefetchNextAddress, setPrefetchNextAddress] = useConfigValue(
-        'playMusic.prefetchNextAddress',
-    );
     const [whenQualityMissing, setWhenQualityMissing] = useConfigValue(
         'playMusic.whenQualityMissing',
     );
@@ -137,21 +135,28 @@ export function PlaybackSection() {
 
     useEffect(() => {
         if (!supportsAudioOutput) return;
-        navigator.mediaDevices
-            ?.enumerateDevices()
-            .then((devices) => {
-                const audioOutputs: IAudioOutputDevice[] = devices
-                    .filter((d) => d.kind === 'audiooutput')
-                    .map((d) => ({
-                        deviceId: d.deviceId,
-                        label: d.label,
-                        groupId: d.groupId,
-                    }));
-                setOutputDevices(audioOutputs);
-            })
-            .catch(() => {
-                // 枚举不可用时仅显示系统默认输出设备。
-            });
+        let cancelled = false;
+        void (async () => {
+            // Chromium 未授予麦克风权限时 enumerateDevices 只返回默认输出设备；
+            // 由 Rust 侧为应用页面预置权限后即可直接列出全部输出设备。
+            await tauriInvoke('grant_audio_output_permission').catch(() => {});
+            if (cancelled) return;
+            const devices = await navigator.mediaDevices
+                .enumerateDevices()
+                .catch((): MediaDeviceInfo[] => []);
+            if (cancelled) return;
+            const audioOutputs: IAudioOutputDevice[] = devices
+                .filter((d) => d.kind === 'audiooutput' && !!d.deviceId && d.deviceId !== 'default')
+                .map((d) => ({
+                    deviceId: d.deviceId,
+                    label: d.label,
+                    groupId: d.groupId,
+                }));
+            setOutputDevices(audioOutputs);
+        })();
+        return () => {
+            cancelled = true;
+        };
     }, [supportsAudioOutput]);
 
     useEffect(() => {
@@ -186,12 +191,10 @@ export function PlaybackSection() {
     const deviceOptions = useMemo(
         () => [
             { value: 'default', label: t('settings.playback.system_default') },
-            ...outputDevices
-                .filter((d) => d.deviceId !== 'default')
-                .map((d) => ({
-                    value: d.deviceId,
-                    label: d.label || d.deviceId,
-                })),
+            ...outputDevices.map((d) => ({
+                value: d.deviceId,
+                label: d.label || d.deviceId,
+            })),
         ],
         [outputDevices, t],
     );
@@ -230,16 +233,6 @@ export function PlaybackSection() {
                                 { value: 'higher', label: t('settings.playback.play_higher') },
                                 { value: 'skip', label: t('settings.playback.skip') },
                             ]}
-                        />
-                    }
-                />
-                <SettingRow
-                    label={t('settings.playback.prefetch_next_label')}
-                    description={t('settings.playback.prefetch_next_desc')}
-                    control={
-                        <Toggle
-                            checked={prefetchNextAddress === true}
-                            onChange={setPrefetchNextAddress}
                         />
                     }
                 />

@@ -14,6 +14,7 @@ import systemUtil from '@infra/systemUtil/renderer';
 import i18n from '@infra/i18n/renderer';
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
 import { isRadioMedia } from '@common/radioBrowser';
+import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
 import { PLAY_QUEUE_SHEET_ID, DOWNLOADED_SHEET_ID } from '@infra/musicSheet/common/constant';
 import {
     Fingerprint,
@@ -338,11 +339,25 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
         }
     }
 
-    // ── 下载（全部已下载时隐藏，部分已下载时过滤） ──
+    // ── 下载（酷狗概念版仅提供显式洛雪下载，不走通用下载音源链路） ──
     {
+        const conceptItems = items.filter((item) => item.platform === KUGOU_CONCEPT_SOURCE);
+        if (conceptItems.length > 0) {
+            entries.push({
+                id: 'lx-download',
+                icon: <Download />,
+                label: i18n.t('common.download'),
+                onClick: () => {
+                    showModal('KugouLxDownloadModal', { songs: conceptItems });
+                },
+            });
+        }
+
         const notDownloaded = items.filter(
             (item) =>
-                downloadManager.isDownloaded(item) === null && item.platform !== LOCAL_PLUGIN_NAME,
+                item.platform !== KUGOU_CONCEPT_SOURCE &&
+                downloadManager.isDownloaded(item) === null &&
+                item.platform !== LOCAL_PLUGIN_NAME,
         );
 
         if (notDownloaded.length > 0) {

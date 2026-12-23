@@ -1,11 +1,13 @@
 import { useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FolderOpen } from 'lucide-react';
+import { FolderOpen, RotateCw } from 'lucide-react';
 import appConfig from '@infra/appConfig/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
-import { useDownloadTasks } from '@infra/downloadManager/renderer';
+import downloadManager, { useDownloadTasks } from '@infra/downloadManager/renderer';
 import { TabBar, type TabItem } from '../../components/ui/TabBar';
 import { Button } from '../../components/ui/Button';
+import { showModal } from '../../components/ui/Modal/modalManager';
+import type { IDownloadTask } from '@appTypes/infra/downloadManager';
 import { TaskTable } from './components/TaskTable';
 import { CompletedTab } from './components/CompletedTab';
 import './index.scss';
@@ -52,6 +54,14 @@ export default function DownloadPage() {
     );
 
     const queueTasks = useDownloadTasks();
+    const hasFailedTasks = useMemo(
+        () => queueTasks.some((task) => task.status === 'error'),
+        [queueTasks],
+    );
+
+    const handleRetryAllFailed = useCallback(() => {
+        void downloadManager.retryAllFailed();
+    }, []);
 
     const handleOpenFolder = useCallback(() => {
         const downloadPath =
@@ -60,19 +70,35 @@ export default function DownloadPage() {
         systemUtil.openPath(downloadPath);
     }, []);
 
+    const handleReselectQuality = useCallback((task: IDownloadTask) => {
+        showModal('KugouLxDownloadModal', { task });
+    }, []);
+
     return (
         <div className="p-download">
             {/* ── 页头 ── */}
             <div className="p-download__header">
                 <h2 className="p-download__title">{t('download.title')}</h2>
-                <Button
-                    variant="secondary"
-                    size="md"
-                    icon={<FolderOpen size={16} />}
-                    onClick={handleOpenFolder}
-                >
-                    {t('download.open_download_folder')}
-                </Button>
+                <div className="p-download__header-actions">
+                    {activeTab === 'queue' && hasFailedTasks && (
+                        <Button
+                            variant="secondary"
+                            size="md"
+                            icon={<RotateCw size={16} />}
+                            onClick={handleRetryAllFailed}
+                        >
+                            {t('download.retry_all_failed')}
+                        </Button>
+                    )}
+                    <Button
+                        variant="secondary"
+                        size="md"
+                        icon={<FolderOpen size={16} />}
+                        onClick={handleOpenFolder}
+                    >
+                        {t('download.open_download_folder')}
+                    </Button>
+                </div>
             </div>
 
             {/* ── TabBar ── */}
@@ -86,7 +112,9 @@ export default function DownloadPage() {
 
             {/* ── Tab 内容 ── */}
             <div className="p-download__body">
-                {activeTab === 'queue' && <TaskTable tasks={queueTasks} />}
+                {activeTab === 'queue' && (
+                    <TaskTable tasks={queueTasks} onReselectQuality={handleReselectQuality} />
+                )}
                 {activeTab === 'completed' && <CompletedTab />}
             </div>
         </div>

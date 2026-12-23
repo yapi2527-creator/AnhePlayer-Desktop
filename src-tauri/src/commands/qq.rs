@@ -46,6 +46,8 @@ const LOGIN_TOTAL_PROFILE_ATTEMPTS: usize = 12;
 const QQ_LOGIN_TIMEOUT: &str = "QQ_LOGIN_TIMEOUT";
 const QQ_LOGIN_CALLBACK_FAILED: &str = "QQ_LOGIN_CALLBACK_FAILED";
 const PAGE_SIZE: usize = 30;
+/// 歌单曲目单次拉取条数，与公开歌单导入保持一致，减少大歌单翻页次数。
+const PLAYLIST_SONGS_PAGE_SIZE: usize = 200;
 const MAX_OFFSET: i64 = 100_000;
 const MAX_RESPONSE_BODY: usize = 4_000_000;
 const ACCOUNT_IPC_FORBIDDEN: &str = "ACCOUNT_IPC_FORBIDDEN";
@@ -1066,7 +1068,7 @@ fn map_playlist_page(
     let more = has_more.unwrap_or_else(|| {
         total
             .map(|total| next < total)
-            .unwrap_or(songs.len() >= PAGE_SIZE)
+            .unwrap_or(songs.len() >= PLAYLIST_SONGS_PAGE_SIZE)
     });
     if songs.is_empty() && more {
         return Err(QqError::Invalid);
@@ -1820,7 +1822,7 @@ pub async fn qq_playlist_songs(
         json!({
             "disstid": playlist_id,
             "song_begin": offset,
-            "song_num": PAGE_SIZE,
+            "song_num": PLAYLIST_SONGS_PAGE_SIZE,
             "ctx": 1,
             "userinfo": 1,
             "tag": 1,

@@ -21,6 +21,7 @@ import {
     httpResponseKind,
     LX_HTTP_MAX_MS,
     LX_HTTP_TIMEOUT_MS,
+    LX_MAX_CONCURRENT_REQUESTS,
     LxRuntimeError,
     normalizeLxMethod,
     readLxFailure,
@@ -52,6 +53,8 @@ const workerScope = self as unknown as { postMessage: (message: any) => void };
 export interface LxCallContext {
     id: string;
     deadline: number;
+    /** 触发本次调用的插件方法，仅用于故障诊断归类 */
+    method?: string;
     cancelled?: boolean;
     httpFailure?: LxFailure;
 }
@@ -88,7 +91,12 @@ export function cancelLxCall(call: LxCallContext): void {
 function reportHttpFailure(call: LxCallContext | undefined, failure: LxFailure) {
     if (failure.code === 'cancelled') return;
     if (call) call.httpFailure = failure;
-    workerScope.postMessage({ type: 'http_diagnostic', id: call?.id, failure });
+    workerScope.postMessage({
+        type: 'http_diagnostic',
+        id: call?.id,
+        ...(call?.method ? { method: call.method } : {}),
+        failure,
+    });
 }
 
 /** 宿主回复入口（由 lxWorker.ts 收到 host_response 时调用） */
@@ -122,7 +130,8 @@ function startHostHttp(
             ? Math.min(LX_HTTP_MAX_MS, Math.floor(call.deadline - performance.now()))
             : LX_HTTP_MAX_MS;
         if (remaining <= 0) throw new LxRuntimeError({ code: 'timeout' });
-        if (pendingHostRequests.size >= 32) throw new LxRuntimeError({ code: 'request-limit' });
+        if (pendingHostRequests.size >= LX_MAX_CONCURRENT_REQUESTS)
+            throw new LxRuntimeError({ code: 'request-limit' });
         const timeout = boundedTimeout(
             options.timeout,
             Math.min(remaining, LX_HTTP_TIMEOUT_MS),
@@ -664,6 +673,21 @@ function buildLxMusicInfo(
         info.songId ??= meta.id;
         info.strMediaMid ??= info.file?.media_mid ?? info.media_mid ?? meta.strMediaMid;
         info.albumMid ??= meta.albumMid;
+    } else if (sourceKey === 'qs' || sourceKey === 'qishui') {
+        // 汽水扩展保留原 track 合约：脚本读取原始数字歌曲 ID（字符串），不能用内部 qs_ 前缀 ID。
+        // 只恢复目录字段，player_info 等播放凭据不会进入队列或脚本入参。
+        const rawId = raw.id != null ? String(raw.id) : '';
+        const originalId = rawId || String(info.songmid ?? info.songId ?? info.id ?? '');
+        const originalTrackId = originalId.startsWith('qs_') ? originalId.slice(3) : originalId;
+        if (originalTrackId) {
+            info.id = originalTrackId;
+            info.songId = originalTrackId;
+            info.songmid = originalTrackId;
+        }
+        info.raw = {
+            ...raw,
+            ...(originalTrackId ? { id: originalTrackId } : {}),
+        };
     } else {
         info.songmid ??= fallbackId;
     }
@@ -1079,6 +1103,9 @@ function mapKugouSongInfo(item: any, platform: string): IMusic.IMusicItem {
         duration: normalizeDurationSeconds(item.duration ?? item.timelength),
         raw: item,
         hash: item.hash ?? item.HASH,
+        songmid: item.songmid ?? item.song_id ?? item.audio_id,
+        albumId: item.album_id ?? item.albumid,
+        albumAudioId: item.album_audio_id ?? item.audio_id,
     };
 }
 

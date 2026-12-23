@@ -22,11 +22,14 @@ import { SortableContext, useSortable } from '@dnd-kit/sortable';
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import { tinykeys } from 'tinykeys';
 import { useTranslation } from 'react-i18next';
+import { CheckCheck, Eraser, ListChecks, ListPlus, X } from 'lucide-react';
 import { cn } from '@common/cn';
+import { getPlatformLabel } from '@common/platformLabel';
 import { RequestStatus } from '@common/constant';
+import { isRadioMedia } from '@common/radioBrowser';
 import { useCurrentMusic } from '../../../core/trackPlayer/hooks';
-import { Button } from '../../ui/Button';
 import { ListFooter } from '../../ui/ListFooter';
+import { showModal } from '../../ui/Modal/modalManager';
 import { StatusPlaceholder } from '../../ui/StatusPlaceholder';
 import './index.scss';
 import { isSameMedia } from '@common/mediaKey';
@@ -57,6 +60,16 @@ export interface RowInteractionDetail {
     index: number;
     /** 当前生效的选中项列表（至少包含 item 自身） */
     selectedItems: IMusic.IMusicItemBase[];
+}
+
+/** 额外自定义列定义 */
+export interface SongTableExtraColumn {
+    id: string;
+    header: ReactNode;
+    width?: number | string;
+    align?: 'left' | 'center' | 'right';
+    cellClassName?: string;
+    render: (item: IMusic.IMusicItemBase, index: number) => ReactNode;
 }
 
 export interface SongTableProps {
@@ -142,6 +155,9 @@ export interface SongTableProps {
 
     /** 需要隐藏的列（标题列不可隐藏） */
     hideColumns?: HideableColumn[];
+
+    /** 额外自定义列（插入在平台/来源列之前） */
+    extraColumns?: SongTableExtraColumn[];
 
     /** 外部滚动容器元素（不传则自动查找 .l-app-shell__content 或回退到 window） */
     scrollParent?: HTMLElement;
@@ -326,6 +342,7 @@ export function SongTable({
     statusColumnWidth = 72,
     showActiveIndicator = true,
     hideColumns = appConfig.getConfigByKey('normal.musicListHideColumns'),
+    extraColumns,
     scrollParent: externalScrollParent,
     className,
 }: SongTableProps) {
@@ -444,19 +461,25 @@ export function SongTable({
             });
         }
 
+        if (extraColumns?.length) {
+            cols.push(...extraColumns);
+        }
+
         if (!hideSet.has('platform')) {
             cols.push({
                 id: 'platform',
                 header: t('media.platform'),
-                width: 88,
+                width: 96,
                 render: (item) => (
-                    <span className="song-table__platform-badge">{item.platform}</span>
+                    <span className="song-table__platform-badge">
+                        {getPlatformLabel(item.platform)}
+                    </span>
                 ),
             });
         }
 
         return cols;
-    }, [hideSet, t]);
+    }, [hideSet, extraColumns, t]);
 
     // ── colgroup（控制列宽） ──
     const colGroup = useMemo(
@@ -523,10 +546,25 @@ export function SongTable({
         () => (enableSelection ? countVisibleSelectedItems(data, selectedIds) : 0),
         [data, enableSelection, selectedIds],
     );
+    const addableSelectedCount = useMemo(() => {
+        if (!enableSelection || visibleSelectedCount === 0) return 0;
+        return resolveSelectedVisibleItems(data, selectedIds).filter((item) => !isRadioMedia(item))
+            .length;
+    }, [data, enableSelection, selectedIds, visibleSelectedCount]);
     const allVisibleSelected =
         enableSelection && data.length > 0 && visibleSelectedCount === data.length;
+    const someVisibleSelected =
+        enableSelection && visibleSelectedCount > 0 && visibleSelectedCount < data.length;
 
-    // ── 工具条：全选可见 / 清除 ──
+    // ── 工具条与表头多选入口显示策略 ──
+    // 默认态将「多选」轻图标按钮嵌入空白的状态列表头，零额外高度占用；
+    // 进入多选态或通过 Ctrl/Shift 选中多首时，顶部滑出淡彩操作条。
+    const canEmbedMultiSelectInHeader =
+        enableSelection && data.length > 0 && hasStatusColumn && statusColumnHeader == null;
+    const showSelectionToolbar =
+        enableSelection && data.length > 0 && (showSelectionControls || visibleSelectedCount > 1);
+
+    // ── 工具条：全选可见 / 清除 / 批量添加到歌单 / 开关多选 ──
     const handleSelectAllVisible = useCallback(() => {
         commitSelectedIds(collectVisibleSelectionKeys(dataRef.current));
     }, [commitSelectedIds]);
@@ -535,6 +573,35 @@ export function SongTable({
         lastClickIndexRef.current = -1;
         commitSelectedIds(new Set<string>());
     }, [commitSelectedIds]);
+
+    const handleAddSelectedToSheet = useCallback(() => {
+        const items = resolveSelectedItemsRef
+            .current(selectedIdsRef.current)
+            .filter((item) => !isRadioMedia(item));
+        if (items.length === 0) return;
+        showModal('AddMusicToSheetModal', {
+            musicItems: items as IMusic.IMusicItem[],
+        });
+    }, []);
+
+    const handleToggleAllVisible = useCallback(() => {
+        if (allVisibleSelected) {
+            handleClearSelection();
+        } else {
+            handleSelectAllVisible();
+        }
+    }, [allVisibleSelected, handleClearSelection, handleSelectAllVisible]);
+
+    const handleOpenMultiSelect = useCallback(() => {
+        setMultiSelectOpen(true);
+    }, []);
+
+    const handleCloseMultiSelect = useCallback(() => {
+        setMultiSelectOpen(false);
+        if (selectedIdsRef.current.size > 1) {
+            handleClearSelection();
+        }
+    }, [handleClearSelection]);
 
     // ── 行内复选框：只切换该项，不触发行点击/双击/拖拽 ──
     const handleToggleSelection = useCallback(
@@ -684,11 +751,57 @@ export function SongTable({
                     <th
                         key="__selection"
                         className="song-table__header-cell song-table__header-cell--selection"
-                    />
+                    >
+                        <div className="song-table__header-checkbox-wrap">
+                            <input
+                                type="checkbox"
+                                className={cn(
+                                    'song-table__row-checkbox',
+                                    someVisibleSelected && 'is-indeterminate',
+                                )}
+                                checked={allVisibleSelected}
+                                ref={(el) => {
+                                    if (el) el.indeterminate = someVisibleSelected;
+                                }}
+                                onChange={handleToggleAllVisible}
+                                aria-label={t(
+                                    allVisibleSelected
+                                        ? 'playlist.clear_selection'
+                                        : 'playlist.select_all_visible',
+                                )}
+                                title={t(
+                                    allVisibleSelected
+                                        ? 'playlist.clear_selection'
+                                        : 'playlist.select_all_visible',
+                                )}
+                            />
+                        </div>
+                    </th>
                 )}
                 {hasStatusColumn && (
-                    <th key="__status" className="song-table__header-cell">
-                        {statusColumnHeader}
+                    <th
+                        key="__status"
+                        className={cn(
+                            'song-table__header-cell',
+                            canEmbedMultiSelectInHeader &&
+                                !showSelectionToolbar &&
+                                'song-table__header-cell--status-trigger',
+                        )}
+                    >
+                        {canEmbedMultiSelectInHeader && !showSelectionToolbar ? (
+                            <button
+                                type="button"
+                                className="song-table__multi-select-trigger"
+                                aria-pressed={false}
+                                title={t('playlist.multi_select')}
+                                onClick={handleOpenMultiSelect}
+                            >
+                                <ListChecks size={14} aria-hidden="true" />
+                                <span>{t('playlist.multi_select')}</span>
+                            </button>
+                        ) : (
+                            statusColumnHeader
+                        )}
                     </th>
                 )}
                 {columns.map((col) => (
@@ -704,7 +817,19 @@ export function SongTable({
                 ))}
             </tr>
         ),
-        [columns, showSelectionControls, hasStatusColumn, statusColumnHeader],
+        [
+            columns,
+            showSelectionControls,
+            hasStatusColumn,
+            statusColumnHeader,
+            canEmbedMultiSelectInHeader,
+            showSelectionToolbar,
+            allVisibleSelected,
+            someVisibleSelected,
+            handleToggleAllVisible,
+            handleOpenMultiSelect,
+            t,
+        ],
     );
 
     // ── Virtuoso: 单元格内容 ──
@@ -899,55 +1024,88 @@ export function SongTable({
             className={cn('song-table', className)}
             tabIndex={enableSelection ? 0 : undefined}
         >
-            {enableSelection && data.length > 0 && (
+            {showSelectionToolbar ? (
                 <div
                     className="song-table__selection-toolbar"
                     role="toolbar"
                     aria-label={t('playlist.multi_select')}
                 >
                     <div className="song-table__selection-actions">
-                        <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            aria-pressed={showSelectionControls}
-                            onClick={() => setMultiSelectOpen((value) => !value)}
-                        >
-                            {t(
-                                showSelectionControls
-                                    ? 'playlist.collapse_multi_select'
-                                    : 'playlist.multi_select',
-                            )}
-                        </Button>
-                        {showSelectionControls && (
-                            <>
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={handleSelectAllVisible}
-                                    disabled={allVisibleSelected}
-                                >
-                                    {t('playlist.select_all_visible')}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={handleClearSelection}
-                                    disabled={selectedIds.size === 0}
-                                >
-                                    {t('playlist.clear_selection')}
-                                </Button>
-                            </>
-                        )}
-                    </div>
-                    {(showSelectionControls || visibleSelectedCount > 1) && (
                         <span className="song-table__selection-count">
+                            <span className="song-table__selection-dot" aria-hidden="true" />
                             {t('playlist.selected_count', { count: visibleSelectedCount })}
                         </span>
+                        <button
+                            type="button"
+                            className="song-table__selection-btn"
+                            onClick={handleSelectAllVisible}
+                            disabled={allVisibleSelected}
+                        >
+                            <CheckCheck size={13} aria-hidden="true" />
+                            <span>{t('playlist.select_all_visible')}</span>
+                        </button>
+                        <button
+                            type="button"
+                            className="song-table__selection-btn"
+                            onClick={handleClearSelection}
+                            disabled={selectedIds.size === 0}
+                        >
+                            <Eraser size={13} aria-hidden="true" />
+                            <span>{t('playlist.clear_selection')}</span>
+                        </button>
+                        <span className="song-table__selection-divider" aria-hidden="true" />
+                        <button
+                            type="button"
+                            className="song-table__selection-btn song-table__selection-btn--action"
+                            onClick={handleAddSelectedToSheet}
+                            disabled={addableSelectedCount === 0}
+                        >
+                            <ListPlus size={13} aria-hidden="true" />
+                            <span>{t('playlist.add_to_sheet_menu')}</span>
+                        </button>
+                    </div>
+                    {showSelectionControls ? (
+                        <button
+                            type="button"
+                            className="song-table__selection-done"
+                            aria-pressed
+                            onClick={handleCloseMultiSelect}
+                        >
+                            <X size={13} aria-hidden="true" />
+                            <span>{t('playlist.collapse_multi_select')}</span>
+                        </button>
+                    ) : (
+                        <button
+                            type="button"
+                            className="song-table__selection-done"
+                            aria-pressed={false}
+                            onClick={handleOpenMultiSelect}
+                        >
+                            <ListChecks size={13} aria-hidden="true" />
+                            <span>{t('playlist.multi_select')}</span>
+                        </button>
                     )}
                 </div>
+            ) : (
+                enableSelection &&
+                data.length > 0 &&
+                !canEmbedMultiSelectInHeader && (
+                    <div
+                        className="song-table__selection-fallback"
+                        role="toolbar"
+                        aria-label={t('playlist.multi_select')}
+                    >
+                        <button
+                            type="button"
+                            className="song-table__multi-select-trigger"
+                            aria-pressed={false}
+                            onClick={handleOpenMultiSelect}
+                        >
+                            <ListChecks size={14} aria-hidden="true" />
+                            <span>{t('playlist.multi_select')}</span>
+                        </button>
+                    </div>
+                )
             )}
             <TableVirtuoso
                 ref={virtuosoRef}

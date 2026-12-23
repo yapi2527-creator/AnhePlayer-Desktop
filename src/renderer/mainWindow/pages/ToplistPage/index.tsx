@@ -13,6 +13,7 @@
 
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getPlatformLabel } from '@common/platformLabel';
 import { useSortedSupportedPluginsByPlatform } from '@infra/pluginManager/renderer/hooks';
 import { PluginFeatureUnavailable } from '../../components/business/PluginFeatureUnavailable';
 import { TabBar } from '../../components/ui/TabBar';
@@ -41,7 +42,7 @@ export default function ToplistPage() {
         () =>
             availablePlugins.map((p) => ({
                 key: p.hash,
-                label: p.platform,
+                label: getPlatformLabel(p.lxSourceKey || p.platform),
             })),
         [availablePlugins],
     );

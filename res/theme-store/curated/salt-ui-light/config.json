@@ -1,0 +1,9 @@
+{
+    "name": "SaltUI-浅色",
+    "preview": "@/thumb.svg",
+    "thumb": "@/thumb.svg",
+    "author": "raclen",
+    "authorUrl": "https://github.com/raclen",
+    "version": "1.0.0",
+    "description": "灵感源自 Moriafly SaltUI 的极简浅色主题，柔和冷灰画布、半透明纯白分组卡片与经典蓝色强调色"
+}

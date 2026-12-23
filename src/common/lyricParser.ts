@@ -11,8 +11,15 @@ import {
 } from './amllLyric';
 
 const metaReg = /\[(.+):(.+)\]/g;
-// 同步标识要求有效的分秒（或时分秒）时间戳；不收紧传统解析器的兼容行为。
-const timedLrcReg = /^\[\d+(?::[0-5]?\d){1,2}(?:\.\d+)?\]$/;
+// 带小数点的三段式 [hh:mm:ss.xx] 按时分秒解析；LRC 常见的 [mm:ss:xx] / [mm:ss:xxx] 把最后一段当作小数秒。
+const hourTimeTagReg = /^\[(\d+):([0-5]?\d):([0-5]?\d)\.(\d+)\]$/;
+const minuteTimeTagReg = /^\[(\d+):([0-5]?\d)(?:[.:](\d+))?\]$/;
+/** 译文 / 音译与原文行配对时允许的最大时间误差（秒） */
+const AUXILIARY_MATCH_TOLERANCE_SEC = 0.3;
+
+function isTimedTimeTag(tag: string): boolean {
+    return hourTimeTagReg.test(tag) || minuteTimeTagReg.test(tag);
+}
 
 type LyricMeta = Record<string, any>;
 
@@ -137,8 +144,14 @@ export default class LyricParser {
         this._hasTimedLyrics = hasTimedLyrics;
         this._format = hasTimedLyrics ? 'line-lrc' : 'plain';
 
+        // 部分来源把译文和原文写在同一条 LRC 里（时间戳相同的两行），先归并成原文行的翻译；
+        // 纯文本歌词没有时间轴，不能按时间相同的两行推断成译文
+        if (hasTimedLyrics && this.mergeBilingualLines()) {
+            this.hasTranslation = true;
+        }
         if (translation) {
-            this.hasTranslation = this.mergeByTime('translation', translation);
+            this.hasTranslation =
+                this.mergeByTime('translation', translation) || this.hasTranslation;
         }
         if (romanization) {
             this.hasRomanization = this.mergeByTime('romanization', romanization);
@@ -239,21 +252,94 @@ export default class LyricParser {
         }
     }
 
-    /** 把译文 / 音译按时间戳配到原文行上；没有可配的行时返回 false */
+    /**
+     * 部分歌词源会把译文直接写进同一条 LRC，表现为时间戳完全相同的两行（原文 + 译文）。
+     * 将这种成对行归并为原文行上的 translation，避免滚动时把译文当成下一句。
+     */
+    private mergeBilingualLines(): boolean {
+        const items = this.lrcItems;
+        if (items.length < 2) return false;
+        const mergedItems: IParsedLrcItem[] = [];
+        let changed = false;
+        for (let i = 0; i < items.length; ) {
+            let end = i + 1;
+            while (end < items.length && items[end].time === items[i].time) ++end;
+            const first = items[i];
+            const second = items[i + 1];
+            // 仅处理成对出现且内容不同的两行；三行以上同时间戳无法判断哪一行是译文，保持原样
+            if (end - i === 2 && !first.translation) {
+                const firstText = first.lrc.trim();
+                const secondText = second.lrc.trim();
+                if (firstText && secondText && firstText !== secondText) {
+                    first.translation = secondText;
+                    mergedItems.push(first);
+                    changed = true;
+                    i = end;
+                    continue;
+                }
+            }
+            for (let k = i; k < end; ++k) mergedItems.push(items[k]);
+            i = end;
+        }
+        if (!changed) return false;
+        this.lrcItems = mergedItems;
+        mergedItems.forEach((item, index) => {
+            item.index = index;
+        });
+        return true;
+    }
+
+    /** 把译文 / 音译配到原文行上；至少配到一行时返回 true */
     private mergeByTime(role: 'translation' | 'romanization', text: string): boolean {
-        const roleItems = this.parseLyricImpl(text, true).lrcItems;
+        const parsed = this.parseLyricImpl(text, true);
+        const roleItems = parsed.lrcItems.filter((item) => item.lrc.trim());
         if (roleItems.length === 0) return false;
 
-        // Two-pointer merge: both arrays are sorted by time
-        let p2 = 0;
-        for (let p1 = 0; p1 < this.lrcItems.length; ++p1) {
-            const lrcItem = this.lrcItems[p1];
-            while (p2 < roleItems.length - 1 && roleItems[p2].time < lrcItem.time) {
-                ++p2;
+        // 译文没有时间轴时按行序对应非空原文行（与 rich 歌词的处理保持一致）
+        if (!parsed.hasTimedLyrics) {
+            let row = 0;
+            for (const item of this.lrcItems) {
+                if (!item.lrc.trim()) continue;
+                const next = roleItems[row];
+                if (!next) break;
+                if (!item[role]) item[role] = next.lrc;
+                ++row;
             }
-            lrcItem[role] = roleItems[p2].time === lrcItem.time ? roleItems[p2].lrc : '';
+            return row > 0;
         }
-        return true;
+
+        // 译文时间戳与原文允许小幅偏差，按最近且未被占用的行配对
+        let matched = 0;
+        let cursor = 0;
+        const used = new Uint8Array(roleItems.length);
+        for (const lrcItem of this.lrcItems) {
+            while (
+                cursor < roleItems.length &&
+                roleItems[cursor].time < lrcItem.time - AUXILIARY_MATCH_TOLERANCE_SEC
+            ) {
+                ++cursor;
+            }
+            let bestIndex = -1;
+            let bestDiff = Number.POSITIVE_INFINITY;
+            for (let i = cursor; i < roleItems.length; ++i) {
+                const row = roleItems[i];
+                if (row.time > lrcItem.time + AUXILIARY_MATCH_TOLERANCE_SEC) break;
+                if (used[i]) continue;
+                const diff = Math.abs(row.time - lrcItem.time);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestIndex = i;
+                }
+            }
+            if (bestIndex >= 0) {
+                used[bestIndex] = 1;
+                lrcItem[role] = roleItems[bestIndex].lrc;
+                ++matched;
+            } else if (!lrcItem[role]) {
+                lrcItem[role] = '';
+            }
+        }
+        return matched > 0;
     }
 
     private rebuildLastMainIndex() {
@@ -266,6 +352,24 @@ export default class LyricParser {
 
     /** [xx:xx.xx] => x s */
     private parseTime(timeStr: string): number {
+        const hourMatch = hourTimeTagReg.exec(timeStr);
+        if (hourMatch) {
+            return (
+                Number(hourMatch[1]) * 3600 +
+                Number(hourMatch[2]) * 60 +
+                Number(hourMatch[3]) +
+                Number(`0.${hourMatch[4]}`)
+            );
+        }
+        const minuteMatch = minuteTimeTagReg.exec(timeStr);
+        if (minuteMatch) {
+            return (
+                Number(minuteMatch[1]) * 60 +
+                Number(minuteMatch[2]) +
+                (minuteMatch[3] ? Number(`0.${minuteMatch[3]}`) : 0)
+            );
+        }
+        // 兼容旧行为：其它数字组合按冒号分隔累加
         let result = 0;
         const nums = timeStr.slice(1, timeStr.length - 1).split(':');
         for (let i = 0; i < nums.length; ++i) {
@@ -328,7 +432,7 @@ export default class LyricParser {
             const lrc = rawLrcs[cursor]?.trim() ?? '';
             for (let j = i; j < i + counter; ++j) {
                 const time = this.parseTime(rawTimes[j]);
-                if (lrc && timedLrcReg.test(rawTimes[j]) && Number.isFinite(time)) {
+                if (lrc && isTimedTimeTag(rawTimes[j]) && Number.isFinite(time)) {
                     hasTimedLyrics = true;
                 }
                 rawLrcItems.push({
@@ -340,7 +444,7 @@ export default class LyricParser {
             i += counter;
             if (i < len) {
                 const time = this.parseTime(rawTimes[i]);
-                if (lrc && timedLrcReg.test(rawTimes[i]) && Number.isFinite(time)) {
+                if (lrc && isTimedTimeTag(rawTimes[i]) && Number.isFinite(time)) {
                     hasTimedLyrics = true;
                 }
                 rawLrcItems.push({

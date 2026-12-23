@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowRightLeft } from 'lucide-react';
+import { getPlatformLabel } from '@common/platformLabel';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
@@ -101,7 +102,9 @@ export default function PluginSourceRedirectModal({
                         onClick={() => setSelected(p.platform)}
                     >
                         <ArrowRightLeft size={14} className="plugin-modal__redirect-item-icon" />
-                        <span className="plugin-modal__redirect-item-name">{p.platform}</span>
+                        <span className="plugin-modal__redirect-item-name">
+                            {getPlatformLabel(p.lxSourceKey || p.platform)}
+                        </span>
                         {p.version && (
                             <span className="plugin-modal__redirect-item-version">
                                 v{p.version}

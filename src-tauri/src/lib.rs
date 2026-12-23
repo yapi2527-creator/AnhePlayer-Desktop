@@ -12,10 +12,12 @@ use commands::{
     global_context::*,
     global_shortcut::{self, *},
     http_proxy::*,
+    kugou::*,
     local_meta::*,
     lyric_window::{self, sync_lyric_window, LyricWindowState},
     netease::*,
     qq::*,
+    subsonic::*,
     system_util::*,
     updater::*,
     webdav::*,
@@ -209,6 +211,7 @@ pub fn run() {
         .manage(LyricWindowState::default())
         .manage(commands::netease::NeteaseState::default())
         .manage(commands::qq::QqState::default())
+        .manage(commands::qishui::QishuiState::default())
         .invoke_handler(tauri::generate_handler![
             // Global Context
             global_context_get,
@@ -224,6 +227,7 @@ pub fn run() {
             exit_app,
             restart_app,
             minimize_window,
+            grant_audio_output_permission,
             show_main_window,
             get_main_window_chrome,
             toggle_maximize,
@@ -304,6 +308,30 @@ pub fn run() {
             qq_recommendations,
             qq_playlists,
             qq_playlist_songs,
+            // 酷狗概念版账号（会话加密存储）
+            kugou_session_read,
+            kugou_session_write,
+            kugou_session_clear,
+            // 汽水音乐账号（车机扫码与只读歌单）
+            commands::qishui::qishui_session,
+            commands::qishui::qishui_login_create_qr,
+            commands::qishui::qishui_login_check_qr,
+            commands::qishui::qishui_login_complete,
+            commands::qishui::qishui_logout,
+            commands::qishui::qishui_playlists,
+            commands::qishui::qishui_playlist_tracks,
+            // Subsonic / OpenSubsonic（加密账号、目录与远程收藏）
+            subsonic_accounts,
+            subsonic_test,
+            subsonic_save,
+            subsonic_delete,
+            subsonic_list,
+            subsonic_search,
+            subsonic_detail,
+            subsonic_stream_url,
+            subsonic_lyrics,
+            subsonic_cover,
+            subsonic_star,
         ])
         .setup(|app| {
             app.manage(wma::WmaState::new(app.path().app_cache_dir()?.join("wma")));

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Image, Music2, Pencil, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { RequestStatus } from '@common/constant';
+import { getPlatformLabel } from '@common/platformLabel';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
@@ -121,7 +122,11 @@ export default function MusicTagEditorModal({
 
     const plugins = useMemo(() => pluginManager.getSearchablePlugins('music'), []);
     const tabItems = useMemo(
-        () => plugins.map((plugin) => ({ key: plugin.hash, label: plugin.platform })),
+        () =>
+            plugins.map((plugin) => ({
+                key: plugin.hash,
+                label: getPlatformLabel(plugin.lxSourceKey || plugin.platform),
+            })),
         [plugins],
     );
 

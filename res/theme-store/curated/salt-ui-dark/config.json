@@ -1,0 +1,9 @@
+{
+    "name": "SaltUI-深色",
+    "preview": "@/thumb.svg",
+    "thumb": "@/thumb.svg",
+    "author": "raclen",
+    "authorUrl": "https://github.com/raclen",
+    "version": "1.0.0",
+    "description": "灵感源自 Moriafly SaltUI 的极简深色主题，沉稳中性炭灰底色、细腻半透明卡片层次与明快天蓝强调色"
+}

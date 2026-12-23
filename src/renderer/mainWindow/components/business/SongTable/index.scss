@@ -26,7 +26,7 @@
     }
 }
 
-// ── 多选工具条 ──
+// ── 多选工具条（方案 A：展开淡彩操作条 + 表头嵌入轻入口） ──
 
 .song-table__selection-toolbar {
     display: flex;
@@ -34,22 +34,194 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: var(--space-3);
-    min-height: var(--size-control-sm);
-    padding: var(--space-1) var(--space-4);
-    border-bottom: 1px solid var(--color-border-subtle);
+    padding: 7px var(--space-3);
+    margin-bottom: var(--space-1-5);
+    border-radius: 10px;
+    background-color: var(--color-fill-brand-muted);
+    border: 1px solid var(--color-border-brand);
+    animation: song-table-toolbar-in var(--duration-normal) var(--ease-decelerate);
 }
 
-.song-table__selection-count {
-    font-size: var(--text-caption-size);
-    line-height: var(--text-caption-leading);
-    color: var(--color-text-secondary);
-    font-variant-numeric: tabular-nums;
+.song-table__selection-fallback {
+    display: flex;
+    align-items: center;
+    padding: var(--space-1) var(--space-2);
 }
 
 .song-table__selection-actions {
     display: flex;
     align-items: center;
-    gap: var(--space-1);
+    flex-wrap: wrap;
+    gap: var(--space-1-5);
+}
+
+.song-table__selection-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: var(--radius-pill);
+    background-color: color-mix(in srgb, var(--color-bg-base) 55%, transparent);
+    font-size: var(--text-caption-size);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1;
+    color: var(--color-text-brand);
+    font-variant-numeric: tabular-nums;
+}
+
+.song-table__selection-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background-color: var(--color-fill-brand);
+    flex-shrink: 0;
+}
+
+.song-table__selection-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 9px;
+    border: none;
+    border-radius: 7px;
+    background-color: transparent;
+    color: var(--color-text-primary);
+    font-size: var(--text-caption-size);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color var(--duration-fast) var(--ease-standard),
+        opacity var(--duration-instant) var(--ease-standard);
+
+    &:hover:not(:disabled) {
+        background-color: var(--color-fill-subtle-hover);
+    }
+
+    &:active:not(:disabled) {
+        opacity: var(--opacity-pressed);
+    }
+
+    &:disabled {
+        opacity: var(--opacity-disabled);
+        cursor: not-allowed;
+    }
+
+    &:focus-visible {
+        outline: none;
+        box-shadow:
+            0 0 0 var(--focus-ring-offset) var(--color-bg-base),
+            var(--focus-ring);
+    }
+
+    // 批量操作按钮（如添加到歌单）：浅底 + 品牌细描边，与选择控制按钮区分层次
+    &--action {
+        border: 1px solid var(--color-border-brand);
+        background-color: color-mix(in srgb, var(--color-bg-base) 55%, transparent);
+        color: var(--color-text-brand);
+        font-weight: var(--font-weight-medium);
+
+        &:hover:not(:disabled) {
+            background-color: color-mix(in srgb, var(--color-bg-base) 82%, transparent);
+        }
+    }
+}
+
+.song-table__selection-divider {
+    width: 1px;
+    height: 14px;
+    margin: 0 2px;
+    background-color: var(--color-border-brand);
+    flex-shrink: 0;
+}
+
+.song-table__selection-done {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 12px;
+    border: none;
+    border-radius: var(--radius-pill);
+    background-color: var(--color-fill-brand);
+    color: var(--color-text-on-brand);
+    font-size: var(--text-caption-size);
+    font-weight: var(--font-weight-medium);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color var(--duration-fast) var(--ease-standard),
+        opacity var(--duration-instant) var(--ease-standard);
+
+    &:hover {
+        background-color: var(--color-fill-brand-hover);
+    }
+
+    &:active {
+        opacity: var(--opacity-pressed);
+    }
+
+    &:focus-visible {
+        outline: none;
+        box-shadow:
+            0 0 0 var(--focus-ring-offset) var(--color-bg-base),
+            var(--focus-ring);
+    }
+}
+
+.song-table__multi-select-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 7px;
+    margin-left: -3px; // 与下方状态列红心图标左边缘对齐
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background-color: transparent;
+    color: var(--color-text-secondary);
+    font-size: var(--text-caption-size);
+    font-weight: var(--font-weight-normal);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color var(--duration-fast) var(--ease-standard),
+        border-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        opacity var(--duration-instant) var(--ease-standard);
+
+    &:hover {
+        background-color: var(--color-fill-subtle-hover);
+        border-color: var(--color-border-subtle);
+        color: var(--color-text-primary);
+    }
+
+    &:active {
+        opacity: var(--opacity-pressed);
+    }
+
+    &:focus-visible {
+        outline: none;
+        box-shadow:
+            0 0 0 var(--focus-ring-offset) var(--color-bg-base),
+            var(--focus-ring);
+    }
+}
+
+@keyframes song-table-toolbar-in {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
 }
 
 // ── Table 元素 ──
@@ -69,7 +241,7 @@
 }
 
 .song-table__header-cell {
-    padding: var(--space-3) var(--space-4); // 12px 16px
+    padding: var(--space-3) var(--space-2); // 12px 8px — 收紧列间距以完整展示末列
     font-weight: var(--font-weight-normal);
     font-size: var(--text-caption-size);
     color: var(--color-text-secondary);
@@ -90,7 +262,19 @@
     &--selection {
         width: 40px;
         padding: 0 var(--space-2);
+        overflow: visible;
     }
+
+    &--status-trigger {
+        padding: 0 var(--space-1);
+        overflow: visible;
+    }
+}
+
+.song-table__header-checkbox-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
 }
 
 // ── 数据行 ──
@@ -140,7 +324,7 @@
 // ── 单元格 ──
 
 .song-table__cell {
-    padding: 0 var(--space-4); // 0 16px — 垂直居中靠行高控制
+    padding: 0 var(--space-2); // 0 8px — 收紧列间距，垂直居中靠行高控制
     vertical-align: middle;
     text-align: left;
     overflow: hidden;
@@ -210,12 +394,59 @@
 }
 
 .song-table__row-checkbox {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 16px;
     height: 16px;
     margin: 0;
+    border-radius: 5px;
+    border: 1.5px solid var(--color-border-strong);
+    background-color: transparent;
     cursor: pointer;
-    accent-color: var(--color-fill-brand);
     vertical-align: middle;
+    flex-shrink: 0;
+    transition:
+        background-color var(--duration-fast) var(--ease-standard),
+        border-color var(--duration-fast) var(--ease-standard);
+
+    &:hover {
+        border-color: var(--color-fill-brand);
+    }
+
+    &:checked,
+    &:indeterminate,
+    &.is-indeterminate {
+        background-color: var(--color-fill-brand);
+        border-color: var(--color-fill-brand);
+    }
+
+    // 选中态对勾
+    &:checked::after {
+        content: '';
+        width: 4.5px;
+        height: 8.5px;
+        margin-bottom: 1.5px;
+        border: solid var(--color-text-on-brand);
+        border-width: 0 2px 2px 0;
+        transform: rotate(42deg);
+    }
+
+    // 表头半选态短横线
+    &:indeterminate::after,
+    &.is-indeterminate::after {
+        content: '';
+        width: 8px;
+        height: 2px;
+        margin-bottom: 0;
+        border: none;
+        border-radius: var(--radius-pill);
+        background-color: var(--color-text-on-brand);
+        transform: none;
+    }
 
     &:focus-visible {
         outline: none;

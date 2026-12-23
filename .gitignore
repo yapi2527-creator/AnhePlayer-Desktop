@@ -102,3 +102,6 @@ src-tauri/target/
 
 
 gittemp/
+
+# 本机会话工作副本，不作为项目源码提交
+.claude/worktrees/

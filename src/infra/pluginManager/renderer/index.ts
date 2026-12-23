@@ -23,6 +23,7 @@ import logger from '@infra/logger/renderer';
 import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import { CONTEXT_BRIDGE_KEY } from '../common/constant';
 import { matchesPluginPlatform } from '../common/mediaUtil';
+import { formatLxFailureMessage } from '../common/lxFailureText';
 import { sortByPluginOrder } from '../common/sortByOrder';
 import type { IPluginRollbackInfo } from '../common/pluginRollback';
 import {
@@ -615,13 +616,16 @@ const adapters = {
 // ─── 音源可用性检测 ───
 
 /** 单次探测超时（毫秒）：搜索 + 取播放地址 + 拉流校验 */
-const CHECK_TIMEOUT = 30_000;
+const CHECK_TIMEOUT = 45_000;
 const CHECK_SEARCH_TIMEOUT = 5_000;
-const CHECK_PROBE_RESERVE = 4_000;
+const CHECK_PROBE_RESERVE = 5_000;
 /** 并发探测数，避免同时打满多个音源接口 */
 const CHECK_CONCURRENCY = 4;
-/** 搜索探测关键词：热门歌手，正常音源必有结果 */
-const CHECK_SEARCH_QUERY = '周杰伦';
+/**
+ * 搜索探测关键词：优先使用免费歌曲，避免只命中热门 VIP 曲目。
+ * 首轮失败后还会尝试后续关键词与固定测试歌曲。
+ */
+const CHECK_SEARCH_QUERIES = ['小手牵大手', '海阔天空', '周杰伦'];
 
 export interface IPluginCheckSummary {
     available: number;
@@ -724,36 +728,13 @@ async function probeMediaSource(
 }
 
 function formatCheckFailure(stage: 'search' | 'resolve' | 'probe', failure: LxFailure): string {
-    switch (failure.code) {
-        case 'http-status':
-            return failure.status
-                ? i18n.t('plugin.source_check_http_status', { status: failure.status })
-                : i18n.t('plugin.source_check_failed');
-        case 'timeout':
-            return i18n.t('plugin.source_check_timeout');
-        case 'tls':
-            return i18n.t('plugin.source_check_certificate');
-        case 'network':
-            return i18n.t('plugin.source_check_network');
-        case 'no-url':
-            return i18n.t('plugin.source_check_no_url');
-        case 'unsupported-quality':
-            return i18n.t('plugin.source_check_no_quality');
-        case 'response-too-large':
-            return i18n.t('plugin.source_check_response_too_large');
-        case 'empty-response':
-        case 'invalid-response':
-            return i18n.t(
-                stage === 'probe'
-                    ? 'plugin.source_check_not_audio'
-                    : 'plugin.source_check_invalid_response',
-            );
-        case 'script-callback':
-        case 'script-error':
-            return i18n.t('plugin.source_check_script_error');
-        default:
-            return i18n.t('plugin.source_check_failed');
-    }
+    return (
+        formatLxFailureMessage(
+            failure,
+            (key, options) => String(i18n.t(key, options as never)),
+            stage,
+        ) ?? i18n.t('plugin.source_check_failed')
+    );
 }
 
 /**
@@ -778,12 +759,16 @@ async function checkSinglePlugin(hash: string): Promise<IPluginAvailabilityResul
     const startedAt = performance.now();
     const remaining = () => Math.floor(CHECK_TIMEOUT - (performance.now() - startedAt));
     let stage: 'search' | 'resolve' | 'probe' = 'search';
+    let lastFailure: LxFailure | LxMediaFailure = { code: 'no-url' };
+    let attempted = 0;
+
     const failed = (failure: LxFailure | LxMediaFailure): IPluginAvailabilityResult => {
         logger.warn('[lx-plugin]', {
             event: 'source-check-failed',
             stage,
             hash,
             failure,
+            attempted,
             elapsedMs: Math.round(performance.now() - startedAt),
         });
         return {
@@ -793,74 +778,120 @@ async function checkSinglePlugin(hash: string): Promise<IPluginAvailabilityResul
         };
     };
 
-    try {
-        // 给搜索单独限时，留够取流和探测的预算。
-        let musicItem: IMusic.IMusicItem | null = null;
-        let searchFailure: LxFailure | undefined;
-        if (
-            plugin.supportedMethod.includes('search') &&
-            (!plugin.supportedSearchType || plugin.supportedSearchType.includes('music'))
-        ) {
+    // 固定测试曲始终兜底：搜索不可用时仍能检测，搜索到的曲目也只是多候选的一部分。
+    const sourceKey = plugin.lxSourceKey ?? plugin.platform;
+    const fixedCandidates: IMusic.IMusicItem[] = TEST_MUSIC[sourceKey]
+        ? [TEST_MUSIC[sourceKey] as unknown as IMusic.IMusicItem]
+        : [];
+    let candidates: IMusic.IMusicItem[] = [...fixedCandidates];
+    if (
+        plugin.supportedMethod.includes('search') &&
+        (!plugin.supportedSearchType || plugin.supportedSearchType.includes('music'))
+    ) {
+        for (const query of CHECK_SEARCH_QUERIES) {
+            if (remaining() <= CHECK_PROBE_RESERVE + 2_000) break;
             try {
                 const searched = await withLxTimeout(
                     callPluginMethod({
                         hash,
                         method: 'search',
-                        args: [CHECK_SEARCH_QUERY, 1, 'music'],
+                        args: [query, 1, 'music'],
                         timeoutMs: CHECK_SEARCH_TIMEOUT,
                     }),
                     CHECK_SEARCH_TIMEOUT,
                 );
-                const list = Array.isArray(searched?.data)
-                    ? searched.data
-                    : Array.isArray(searched)
-                      ? searched
+                const list = Array.isArray(searched)
+                    ? searched
+                    : Array.isArray(searched?.data)
+                      ? searched.data
                       : [];
-                musicItem = list.find((item: any) => item?.id) ?? null;
+                candidates = candidates.concat(
+                    list.filter((item): item is IMusic.IMusicItem => {
+                        if (!item || typeof item !== 'object') return false;
+                        const record = item as Record<string, unknown>;
+                        return ['id', 'songmid', 'hash', 'rid', 'copyrightId', 'contentId'].some(
+                            (key) => record[key] != null && record[key] !== '',
+                        );
+                    }),
+                );
             } catch (error) {
-                searchFailure = describeLxFailure(error);
+                lastFailure = describeLxFailure(error);
             }
         }
-        musicItem ??= TEST_MUSIC[plugin.lxSourceKey ?? plugin.platform] ?? null;
-        if (!musicItem) {
-            if (searchFailure) return failed(searchFailure);
-            return {
-                state: 'unsupported',
-                message: i18n.t('plugin.source_check_no_test_music'),
-                checkedAt: Date.now(),
-            };
-        }
+    }
 
+    // 搜索结果与固定曲会重复，按 ID 去重，避免重复撞同一个失败后端。
+    const seen = new Set<string>();
+    candidates = candidates.filter((item) => {
+        const key = [item.id, item.songmid, item.hash, item.rid, item.copyrightId, item.contentId]
+            .map((value) => String(value ?? ''))
+            .join('|');
+        if (!key.replace(/\|/g, '')) return false;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+    if (!candidates.length) {
+        if (lastFailure.code !== 'no-url') return failed(lastFailure);
+        return {
+            state: 'unsupported',
+            message: i18n.t('plugin.source_check_no_test_music'),
+            checkedAt: Date.now(),
+        };
+    }
+
+    // 逐首尝试，任一搜索结果能取源并拉流成功即视为平台可用。
+    for (const musicItem of candidates) {
+        if (remaining() <= CHECK_PROBE_RESERVE + 1_000) break;
+        attempted++;
         stage = 'resolve';
-        let failure: LxMediaFailure | undefined;
-        const budgetMs = remaining() - CHECK_PROBE_RESERVE;
-        if (budgetMs <= 0) return failed({ code: 'timeout' });
-        const media = await withLxTimeout(
-            adapters.getMediaSource({
-                hash,
-                musicItem,
-                quality: 'standard',
-                qualityOrder: QUALITY_KEYS,
-                qualityFallbackOrder: 'lower',
-                budgetMs,
-                exactSource: true,
-                onFailure: (detail) => {
-                    failure = detail;
-                },
-            }),
-            remaining(),
-        );
-        if (!media?.url) return failed(failure ?? { code: 'no-url' });
+        let resolveFailure: LxMediaFailure | undefined;
+        const budgetMs = Math.min(15_000, remaining() - CHECK_PROBE_RESERVE);
+        if (budgetMs <= 0) {
+            lastFailure = { code: 'timeout' };
+            break;
+        }
+        let media: IGetMediaSourceResult | null;
+        try {
+            media = await withLxTimeout(
+                adapters.getMediaSource({
+                    hash,
+                    musicItem,
+                    quality: 'standard',
+                    qualityOrder: QUALITY_KEYS,
+                    qualityFallbackOrder: 'lower',
+                    budgetMs,
+                    exactSource: true,
+                    onFailure: (detail) => {
+                        resolveFailure = detail;
+                    },
+                }),
+                remaining(),
+            );
+        } catch (error) {
+            lastFailure = describeLxFailure(error);
+            continue;
+        }
+        if (!media?.url) {
+            lastFailure = resolveFailure ?? { code: 'no-url' };
+            continue;
+        }
 
         stage = 'probe';
         const probeTimeout = Math.min(12_000, remaining());
-        if (probeTimeout <= 0) return failed({ code: 'timeout' });
+        if (probeTimeout <= 0) {
+            lastFailure = { code: 'timeout' };
+            break;
+        }
         const probeFailure = await probeMediaSource(media, probeTimeout);
-        if (probeFailure) return failed(probeFailure);
+        if (probeFailure) {
+            lastFailure = probeFailure;
+            continue;
+        }
         return { state: 'available', checkedAt: Date.now() };
-    } catch (err) {
-        return failed(describeLxFailure(err, stage === 'probe' ? 'network' : 'script-error'));
     }
+
+    return failed(lastFailure);
 }
 
 /**

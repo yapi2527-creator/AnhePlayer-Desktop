@@ -11,9 +11,17 @@ import './index.scss';
 
 // ─── 子组件：任务行 ───
 
-const TaskRow = memo(function TaskRow({ task }: { task: IDownloadTask }) {
+const TaskRow = memo(function TaskRow({
+    task,
+    onReselectQuality,
+}: {
+    task: IDownloadTask;
+    onReselectQuality?: (task: IDownloadTask) => void;
+}) {
     const { t } = useTranslation();
     const isActive = task.status === 'downloading' || task.status === 'paused';
+    const canReselectQuality =
+        Boolean(task.kugouConcept) && task.status === 'error' && Boolean(onReselectQuality);
 
     return (
         <tr className="p-download__row">
@@ -24,6 +32,22 @@ const TaskRow = memo(function TaskRow({ task }: { task: IDownloadTask }) {
             </td>
             <td className="p-download__cell p-download__cell--artist">{task.artist}</td>
             <td className="p-download__cell p-download__cell--album">{task.album}</td>
+            <td className="p-download__cell p-download__cell--quality">
+                {canReselectQuality ? (
+                    <button
+                        type="button"
+                        className="p-download__quality-badge p-download__quality-badge--clickable"
+                        title={t('download.reselect_quality_tip')}
+                        onClick={() => onReselectQuality?.(task)}
+                    >
+                        {t(`quality.${task.quality}_name`)}
+                    </button>
+                ) : (
+                    <span className="p-download__quality-badge">
+                        {t(`quality.${task.quality}_name`)}
+                    </span>
+                )}
+            </td>
             <td className="p-download__cell p-download__cell--size">
                 {task.totalBytes > 0 ? formatFileSize(task.totalBytes) : '-'}
             </td>
@@ -35,8 +59,11 @@ const TaskRow = memo(function TaskRow({ task }: { task: IDownloadTask }) {
                         {t('download.waiting')}
                     </span>
                 ) : task.status === 'error' ? (
-                    <span className="p-download__status-text p-download__status-text--error">
-                        {t('download.failed')}
+                    <span
+                        className="p-download__status-text p-download__status-text--error"
+                        title={task.error ?? t('download.failed')}
+                    >
+                        {task.error || t('download.failed')}
                     </span>
                 ) : null}
             </td>
@@ -52,6 +79,8 @@ const TaskRow = memo(function TaskRow({ task }: { task: IDownloadTask }) {
 interface TaskTableProps {
     /** 任务列表 */
     tasks: IDownloadTask[];
+    /** 失败任务点击品质重新选择 */
+    onReselectQuality?: (task: IDownloadTask) => void;
 }
 
 /**
@@ -59,7 +88,7 @@ interface TaskTableProps {
  *
  * 混合展示所有未完成任务（pending/downloading/paused/error）。
  */
-export function TaskTable({ tasks }: TaskTableProps) {
+export function TaskTable({ tasks, onReselectQuality }: TaskTableProps) {
     const { t } = useTranslation();
 
     if (tasks.length === 0) {
@@ -84,6 +113,9 @@ export function TaskTable({ tasks }: TaskTableProps) {
                     <th className="p-download__header-cell p-download__header-cell--album">
                         {t('download.col_album')}
                     </th>
+                    <th className="p-download__header-cell p-download__header-cell--quality">
+                        {t('download.col_quality')}
+                    </th>
                     <th className="p-download__header-cell p-download__header-cell--size">
                         {t('download.col_size')}
                     </th>
@@ -97,7 +129,7 @@ export function TaskTable({ tasks }: TaskTableProps) {
             </thead>
             <tbody>
                 {tasks.map((task) => (
-                    <TaskRow key={task.id} task={task} />
+                    <TaskRow key={task.id} task={task} onReselectQuality={onReselectQuality} />
                 ))}
             </tbody>
         </table>

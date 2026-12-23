@@ -24,10 +24,17 @@ export type StartupPage =
     | 'toplist'
     | 'recommend-sheets'
     | 'netease-recommend'
+    | 'kugou-music'
     | 'radio';
 
 /** 可隐藏的侧边栏入口，取值与路由段常量保持一致 */
-export type HiddenNavItem = 'netease-recommend' | 'radio' | 'qq-music' | 'qishui-music';
+export type HiddenNavItem =
+    | 'netease-recommend'
+    | 'radio'
+    | 'qq-music'
+    | 'kugou-music'
+    | 'qishui-music'
+    | 'subsonic';
 
 interface _IAppConfig {
     '$schema-version': number;
@@ -45,7 +52,6 @@ interface _IAppConfig {
     'playMusic.caseSensitiveInSearch': boolean;
     /** 默认播放音质 */
     'playMusic.defaultQuality': IMusic.IQualityKey;
-    'playMusic.prefetchNextAddress': boolean;
     /** 默认播放音质缺失时 */
     'playMusic.whenQualityMissing': 'higher' | 'lower' | 'skip';
     /** 双击音乐列表时 */
@@ -109,6 +115,10 @@ interface _IAppConfig {
     'download.concurrency': number;
     /** 下载文件名格式 */
     'download.filenameFormat': 'title-artist' | 'artist-title';
+    /** 酷狗概念版上次下载选择的洛雪音源 hash */
+    'kugou.lxDownloadSourceHash': string;
+    /** 酷狗概念版上次下载选择的音质 */
+    'kugou.lxDownloadQuality': IMusic.IQualityKey | '';
 
     /** 是否自动升级插件 */
     'plugin.autoUpdatePlugin': boolean;
@@ -132,8 +142,12 @@ interface _IAppConfig {
     'customize.startupPage': StartupPage;
     /** 定制：侧边栏「在线」分组中需要隐藏的入口 */
     'customize.hiddenNavItems': HiddenNavItem[];
-    /** 定制：是否已完成「QQ / 汽水默认隐藏」的一次性偏好升级 */
+    /** 定制：是否已完成初始第三方入口默认隐藏的一次性偏好升级 */
     'customize.hiddenNavDefaultsApplied': boolean;
+    /** 定制：是否已完成「酷狗概念版入口默认隐藏」的一次性偏好升级 */
+    'customize.hiddenKugouNavApplied': boolean;
+    /** 定制：是否已完成「汽水入口默认隐藏」的一次性偏好升级 */
+    'customize.hiddenQishuiNavApplied': boolean;
     /** 定制：关闭全站模糊（性能模式），移除 backdrop-filter 合成层并归零 blur token */
     'customize.reduceBlur': boolean;
 
@@ -141,6 +155,10 @@ interface _IAppConfig {
     'backup.resumeBehavior': 'append' | 'overwrite';
     /** WebDAV 同步模式：开启后自动同步歌单到远程 */
     'backup.webdav.autoSync': boolean;
+    'backup.webdav.syncSongs': boolean;
+    'backup.webdav.syncRadio': boolean;
+    'backup.webdav.syncOnlinePlaylists': boolean;
+    'backup.webdav.syncLxSources': boolean;
     /** URL */
     'backup.webdav.url': string;
     /** 用户名 */
@@ -154,6 +172,10 @@ interface _IAppConfig {
     'localMusic.excludedPaths': string[];
     /** 本地音乐：最短时长过滤（秒），低于此值的文件在渲染进程侧过滤 */
     'localMusic.minDurationSec': number;
+    /** 本地音乐：单曲列表排序字段 */
+    'localMusic.sortBy': 'title' | 'artist' | 'album' | 'duration' | 'createdAt' | 'fileMtime';
+    /** 本地音乐：单曲列表是否降序 */
+    'localMusic.sortDescending': boolean;
 
     /** 不需要用户配置的数据 */
     'private.mainWindowSize': ISize;

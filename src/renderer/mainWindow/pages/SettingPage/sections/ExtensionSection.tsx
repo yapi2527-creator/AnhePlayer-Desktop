@@ -7,10 +7,13 @@ import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { RoutePaths } from '@renderer/mainWindow/routes';
 import appConfig from '@infra/appConfig/renderer';
 import type { HiddenNavItem } from '@appTypes/infra/appConfig';
+import { KugouAccountSettingsCard } from './KugouAccountSettingsCard';
 
 /** 开关按「开=显示」展示，内部仍沿用负向 hiddenNavItems 原键与原值 */
 const EXTENSION_NAV_OPTIONS: { value: HiddenNavItem; labelKey: string }[] = [
     { value: RoutePaths.QqMusic, labelKey: 'settings.extensions.qq' },
+    { value: RoutePaths.KugouMusic, labelKey: 'settings.extensions.kugou' },
+    { value: RoutePaths.QishuiMusic, labelKey: 'settings.extensions.qishui' },
     { value: RoutePaths.NeteaseRecommend, labelKey: 'settings.extensions.netease' },
     { value: RoutePaths.Radio, labelKey: 'settings.extensions.radio' },
 ];
@@ -36,34 +39,39 @@ export function ExtensionSection() {
                   : [...current, value];
 
             appConfig.setConfig({
-                // 保留旧汽水偏好和其他既有配置，但汽水账号入口不再由开关开放。
                 'customize.hiddenNavItems': next,
                 // 用户手动调整后视为已完成升级，避免下次启动再次自动补上 QQ / 汽水
                 'customize.hiddenNavDefaultsApplied': true,
+                'customize.hiddenQishuiNavApplied': true,
             });
         },
         [hiddenNavItems],
     );
 
     return (
-        <SettingsCard
-            title={t('settings.section_name.extensions')}
-            subtitle={t('settings.extensions.subtitle')}
-        >
-            {EXTENSION_NAV_OPTIONS.map((option) => (
-                <SettingRow
-                    key={option.value}
-                    label={t(option.labelKey)}
-                    description={t('settings.extensions.show_in_sidebar')}
-                    control={
-                        <Toggle
-                            aria-label={t(option.labelKey)}
-                            checked={!hiddenSet.has(option.value)}
-                            onChange={(visible) => handleVisibilityChange(option.value, visible)}
-                        />
-                    }
-                />
-            ))}
-        </SettingsCard>
+        <>
+            <SettingsCard
+                title={t('settings.section_name.extensions')}
+                subtitle={t('settings.extensions.subtitle')}
+            >
+                {EXTENSION_NAV_OPTIONS.map((option) => (
+                    <SettingRow
+                        key={option.value}
+                        label={t(option.labelKey)}
+                        description={t('settings.extensions.show_in_sidebar')}
+                        control={
+                            <Toggle
+                                aria-label={t(option.labelKey)}
+                                checked={!hiddenSet.has(option.value)}
+                                onChange={(visible) =>
+                                    handleVisibilityChange(option.value, visible)
+                                }
+                            />
+                        }
+                    />
+                ))}
+            </SettingsCard>
+            <KugouAccountSettingsCard />
+        </>
     );
 }

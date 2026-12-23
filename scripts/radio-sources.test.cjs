@@ -1238,6 +1238,9 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
             '@infra/app-config': {
                 syncConfig: async () => ({
                     'backup.webdav.url': 'https://example.invalid/dav',
+                    'backup.webdav.syncRadio': false,
+                    'backup.webdav.syncOnlinePlaylists': false,
+                    'backup.webdav.syncLxSources': false,
                     'backup.webdav.username': 'test',
                     'backup.webdav.password': 'unused',
                 }),

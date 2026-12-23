@@ -5,6 +5,7 @@ import {
     describeLxFailure,
     LX_HTTP_MAX_MS,
     LX_HTTP_TIMEOUT_MS,
+    LX_MAX_CONCURRENT_REQUESTS,
     LX_MEDIA_ATTEMPT_MS,
     LxRuntimeError,
     normalizeLxMethod,
@@ -39,6 +40,7 @@ interface IWorkerMessage {
     failure?: unknown;
     notice?: unknown;
     level?: unknown;
+    method?: unknown;
 }
 
 interface IWaiter {
@@ -53,6 +55,8 @@ export interface LxWorkerDiagnostic {
     event: 'http-failed' | 'script-console' | 'callback-failed' | 'worker-error';
     level: 'debug' | 'info' | 'warn' | 'error';
     failure?: LxFailure;
+    /** 触发失败请求的插件方法（如 search / getLyric / getMediaSource），便于定位来源 */
+    method?: string;
 }
 
 interface LxHostHooks {
@@ -143,7 +147,16 @@ export class LxPluginHost {
                     failure: { code: 'script-callback' },
                 });
             } else if (failure) {
-                this.diagnose({ event: 'http-failed', level: 'warn', failure });
+                const method =
+                    typeof data.method === 'string' && /^[A-Za-z]{1,32}$/.test(data.method)
+                        ? data.method
+                        : undefined;
+                this.diagnose({
+                    event: 'http-failed',
+                    level: 'warn',
+                    failure,
+                    ...(method ? { method } : {}),
+                });
             }
             return;
         }
@@ -207,7 +220,7 @@ export class LxPluginHost {
             sendFailure({ code: 'invalid-request' });
             return;
         }
-        if (this.requests.size >= 32) {
+        if (this.requests.size >= LX_MAX_CONCURRENT_REQUESTS) {
             sendFailure({ code: 'request-limit' });
             return;
         }
@@ -301,7 +314,11 @@ export class LxPluginHost {
         // 汽水搜索的鉴权和分页歌单要发多次请求；不要把取流的等待上限套到这些目录功能上。
         const longOperation =
             (method === 'search' &&
-                this.delegates.some((d) => d.platform === platform && d.lxSourceKey === 'qs')) ||
+                this.delegates.some(
+                    (d) =>
+                        d.platform === platform &&
+                        (d.lxSourceKey === 'qs' || d.lxSourceKey === 'qishui'),
+                )) ||
             method === 'importMusicSheet' ||
             method === 'getMusicSheetInfo';
         const cap =

@@ -483,7 +483,7 @@ QQ 的歌曲 MID（`songmid`）和媒体文件 MID（`strMediaMid`）分别传�
 - 国内目录沿用移动版来源 ID，先显示内置频道；网易公开广播目录禁止缓存时不落盘。国内云端取流只允许受控 HTTPS 播放域名，不把短效地址、参数或响应写入收藏。
 - 国内目录分类沿用 Android 的顺序与来源分类 ID。方言和双语没有可靠的上游分类结果，只筛选内置台，不回退到全量目录；切换分类只改变浏览结果，不替换正在播放的电台。
 - 国内精选只使用地球视图，搜索、地图点位和换台不混入 Radio Browser 目录。电台历史、收藏按来源分别保存在本机，清空历史只影响当前目录。迁移旧数据保留有效条目的来源和 ID，不按台名或国家换源；确认新存储写入成功后再清理旧数据。
-- 电台收藏不写入任何歌曲歌单，也不参与文件备份、恢复或 WebDAV 同步。旧歌单、旧备份中的电台条目不应再次进入歌单同步；只迁移已经保存在本机的旧收藏。
+- 电台收藏不写入任何歌曲歌单，也不进入歌曲文件备份或主备份文件。国内与网络电台收藏只通过独立的 `/AnhePlayer/AnhePlayerSyncData.json` 扩展同步分区交换 ID 与展示信息，不保存直播地址；全球 Radio Browser 收藏仍不参与 WebDAV 同步。扩展同步按本机开关读写，关闭不清除云端副本；缺少分区不视为删除。旧歌单、旧备份中的电台条目不应再次进入歌单同步；只迁移已经保存在本机的旧收藏。
 - 全球电台使用 Radio Browser 的完整地区范围，浏览、搜索与国家筛选均包含中国台，但不合并国内精选。沿用已有的模式值 `international` 和筛选配置键；目录缓存与旧版排除中国台的国际目录隔离。
 - 未保存电台偏好时，默认全球电台，地区中国、语言中文、码率不限。已保存的选项优先，地区和语言的空字符串表示「全部」，切换目录时不覆盖。
 - 全球目录先请求小批频道，镜像发现不能挡住首屏。按完整有效响应而非响应头挑节点，限制回退时间与并发；不要为发现或校验频道逐台探测直播流。
@@ -519,6 +519,25 @@ QQ 的歌曲 MID（`songmid`）和媒体文件 MID（`strMediaMid`）分别传�
 **验证方式**：非 UI 检查确认 IPC 登录方式、会话验证及旧响应隔离，前端构建与原生检查分开报告。真实扫码、手动授权、旧偏好与旧链接由用户在新构建产物中验收，不把脚本语法检查或前端构建当作授权成功。
 
 **适用范围**：QQ / 网易云等官方账号入口与独立扩展功能设置。
+
+### 3.9.1 汽水音乐账号专区（仅车机扫码）
+
+**触发信号**：修改汽水音乐扫码登录、凭据存储、账号歌单或扩展功能中的汽水开关。
+
+**根因/约束**：汽水账号只开放车机扫码登录，使用抖音 OAuth + ticket-guard；不得恢复手机号验证码登录或 PC passport 短信接口。账号凭据只能保存在原生侧加密存储，不能进入前端、日志、错误提示或歌单/队列模型。账号专区默认隐藏，老用户也需要一次「汽水入口默认隐藏」的合并。
+
+**正确做法**：
+
+1. 扫码：`open.douyin.com/oauth/get_qrcode` + `check_qrcode`（aid=1128、车机客户端标识、`app_identity=md5("com.luna.music.car")`），抖音 App 确认后 `auth_code` → `open.qishui.com/api/luna/v1/platform/access/code/get/` 换 access_code → `open-client.douyin.com/passport/open/get_access_ticket/` 换 ticket-guard 凭据（P-256 CSR，`ring` 签名），之后 `/me/*` 账号接口带 `access-token` 与 `bd-ticket-guard-*` 请求头。二维码优先展示上游 `qrcode` PNG，退回本地渲染 `qrcode_index_url`（`src/renderer/common/qr`，MIT toqr）。
+2. 存储：Windows 用当前用户 DPAPI（`windows-sys`），其他平台用本机密钥文件 + AES-256-GCM（`ring`）；文件为 `<config>/AnhePlayer/qishui_account.json`，`protected` 字段带 `dpapi:` / `aes:` 前缀。资料与 scope 明文保存，凭据字段不写日志、不返回前端；错误信息统一为受控中文提示。
+3. 歌单：创建 / 收藏列表走当前用户授权；车机 `/playlist/detail/` 是官方公共目录，只用匿名客户端令牌（内存缓存，失效刷新一次），私密、可见性未知与「我喜欢」仅在 `common_params.user_id` 附本人 ID。普通车机歌单首页 cursor 从 `"0"` 开始，后续沿用上游游标；列表缺失、曲目无法识别或分页未前进不是空歌单。只保留目录字段（`vid`、`bit_rates` 等），不复制 `player_info`、`preview`、`url`、`token`。
+4. 前端：`src/infra/qishuiAccount` + `qishuiAccountBridge`，所有私有列表带 `expectedScope`，渲染层叠加会话代数与请求序号丢弃迟到响应；`QISHUI_SESSION_CHANGED` 触发刷新并清空旧账号列表。
+5. 入口：默认 `hiddenNavItems` 包含 `qishui-music`；老用户由 `customize.hiddenQishuiNavApplied` 一次性标记补入默认隐藏，用户手动开启后不再被覆盖。设置 → 扩展功能中的汽水开关（开=显示）控制侧栏入口，关闭入口不退出账号、不清除数据。
+6. 播放：账号歌单曲目统一为 `platform=qs`、ID `qs_<原始数字 ID>`，`raw` 为脚本兼容目录 track；洛雪沙箱对 `qs`/`qishui` 来源键统一保留原始数字 ID（字符串），平台匹配与搜索目录（`vid`/`bit_rates`）同步兼容两种来源键。
+
+**验证方式**：`node --test scripts/qishui-account.test.cjs`、`node --test scripts/lx-worker.test.cjs`、`pnpm exec tsc --noEmit`、`pnpm build:tauri-prepare`、`cargo check`/`cargo test --lib -- commands::qishui::tests commands::qishui_parse::tests commands::qishui_protocol::tests`。真实扫码、账号歌单读取与安装版播放由主人验收，不把前端构建当作授权或播放成功。
+
+**适用范围**：汽水音乐扫码登录、凭据存储、账号歌单与扩展功能中的汽水入口。
 
 ---
 
@@ -561,6 +580,26 @@ QQ 的歌曲 MID（`songmid`）和媒体文件 MID（`strMediaMid`）分别传�
 自动维护由主窗口启动并订阅配置，不依赖设置页是否打开；统计失败不得触发清理或显示假零。手动/自动请求串行，原生完成回调到达后再刷新大小；等待超时不能提前释放仍在执行的原生清理锁。
 
 **验证方式与范围**：非 UI 回归覆盖阈值、配置变化、失败、完成回调与目录联接；当前安装包中的清理结果及用户数据保留由主人验收。适用于桌面端浏览器缓存管理。
+
+---
+
+### 3.14 音源更新提示由管理页手动打开
+
+音源脚本的 updateAlert 只写入通知状态，不在启动、播放或脚本初始化时自动打断用户。插件管理页仅在当前音源名称旁显示更新提示图标；点击后用该音源的 sourceHash 打开更新详情。弹窗关闭后保留通知和入口，直到音源被替换、删除或回退；不在每个音源卡片重复显示入口。
+
+---
+
+### 3.15 音频输出设备列表依赖 WebView2 麦克风权限预置
+
+**触发信号**：设置页「音频输出设备」下拉只剩「系统默认」，或改动 `PlaybackSection` 的设备枚举逻辑。
+
+**根因/约束**：Chromium/WebView2 在页面未获得麦克风权限时，`enumerateDevices()` 只返回一个匿名的默认 `audiooutput`（`deviceId` 为空或 `default`），非默认输出设备不会暴露；`setSinkId` 切换非默认设备同样需要该权限。Chromium 未实现 `selectAudioOutput()`，不能依赖它。
+
+**正确做法**：Windows 由 Rust 命令 `grant_audio_output_permission` 通过 `ICoreWebView2Profile4::SetPermissionState` 为当前页面 origin（`window.url()`，生产为 `http://tauri.localhost`）预置 `COREWEBVIEW2_PERMISSION_KIND_MICROPHONE = ALLOW`；只设置权限，不调用 `getUserMedia`、不打开麦克风，也不采集音频。设置页挂载与启动恢复输出设备前先调用该命令，再 `enumerateDevices()` / `setSinkId`。枚举结果要过滤 `deviceId` 为空或 `default` 的占位项。
+
+**验证方式**：Chrome/Chromium 实测未授权时仅 1 个空 `audiooutput`，授予麦克风内容设置后返回全部输出设备（含标签）且 `setSinkId` 全部成功；本机 WebView2 首启后需确认设置页直接列出多台设备并可在重启后恢复选择。
+
+**适用范围**：Windows WebView2 的音频输出设备枚举与切换；非 Windows 平台该命令为空操作。
 
 ---
 

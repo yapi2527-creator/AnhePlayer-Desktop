@@ -21,6 +21,7 @@ import {
     boundedTimeout,
     describeLxFailure,
     isLxRetryable,
+    LX_DOWNLOAD_BUDGET_MS,
     LX_MEDIA_ATTEMPT_MS,
     LX_MEDIA_BUDGET_MS,
     throwIfLxCancelled,
@@ -86,7 +87,7 @@ export async function getMediaSourceAdapter(
     const { musicItem, quality, qualityOrder, qualityFallbackOrder, hash, lxQualities, signal } =
         params;
     throwIfLxCancelled(signal);
-    const budgetMs = boundedTimeout(params.budgetMs, LX_MEDIA_BUDGET_MS, LX_MEDIA_BUDGET_MS);
+    const budgetMs = boundedTimeout(params.budgetMs, LX_MEDIA_BUDGET_MS, LX_DOWNLOAD_BUDGET_MS);
     const deadline = performance.now() + budgetMs;
     const remaining = () => Math.floor(deadline - performance.now());
     const orderedQualities = buildQualityOrder(quality, qualityOrder, qualityFallbackOrder).filter(
@@ -96,11 +97,12 @@ export async function getMediaSourceAdapter(
     let failureQuality: IMusic.IQualityKey | undefined;
     let failure: LxFailure = { code: orderedQualities.length ? 'no-url' : 'unsupported-quality' };
 
+    let lastRetryDelayMs = RETRY_DELAY_MS;
     qualities: for (const currentQuality of orderedQualities) {
         for (let attempt = 0; attempt < 2; attempt++) {
             if (attempt > 0) {
-                if (remaining() <= RETRY_DELAY_MS) break;
-                await delay(RETRY_DELAY_MS);
+                if (remaining() <= lastRetryDelayMs) break;
+                await delay(lastRetryDelayMs);
             }
             throwIfLxCancelled(signal);
             const left = remaining();
@@ -148,6 +150,8 @@ export async function getMediaSourceAdapter(
                     break qualities;
                 }
                 if (params.retryTransient === false || !isLxRetryable(issue)) break;
+                lastRetryDelayMs =
+                    issue.code === 'request-limit' || issue.status === 429 ? 300 : RETRY_DELAY_MS;
             }
         }
     }

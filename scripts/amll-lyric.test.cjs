@@ -169,6 +169,69 @@ test('普通 LRC：保留旧 API、offset、多时间标签与纯文本回退', 
     ]);
 });
 
+test('冒号分隔小数秒的 LRC 时间戳正确解析', () => {
+    // [mm:ss:xx] / [mm:ss:xxx] 的第三段是小数秒，不能按小时累加
+    const parser = new LyricParser('[00:01:00]一\n[00:05:50]二\n[00:10:250]三');
+    assert.equal(parser.hasTimedLyrics, true);
+    assert.deepEqual(toPlain(parser.getLyricItems().map((item) => item.time)), [1, 5.5, 10.25]);
+    assert.equal(parser.getPosition(1.2)?.lrc, '一');
+    assert.equal(parser.getPosition(6)?.lrc, '二');
+
+    // 带小数点的三段式仍是时分秒
+    const hourFormat = new LyricParser('[00:01:02.00]一\n[00:02:03.50]二');
+    assert.deepEqual(toPlain(hourFormat.getLyricItems().map((item) => item.time)), [62, 123.5]);
+});
+
+test('同时间戳的双语 LRC 归并为原文行的翻译', () => {
+    const parser = new LyricParser(
+        '[00:01.00]Hello\n[00:01.00]你好\n[00:05.00]World\n[00:05.00]世界',
+    );
+    assert.equal(parser.hasTimedLyrics, true);
+    assert.equal(parser.hasTranslation, true);
+    assert.deepEqual(toPlain(parser.getLyricItems()), [
+        { time: 1, lrc: 'Hello', index: 0, translation: '你好' },
+        { time: 5, lrc: 'World', index: 1, translation: '世界' },
+    ]);
+    // 当前行停在原文行，译文随原文一起展示，不会成为下一句
+    assert.equal(parser.getPosition(1.2)?.lrc, 'Hello');
+    assert.equal(parser.getPosition(6)?.lrc, 'World');
+
+    // 三行同时间戳无法判断译文归属，保持原样
+    const triple = new LyricParser('[00:01.00]A\n[00:01.00]B\n[00:01.00]C');
+    assert.equal(triple.hasTranslation, false);
+    assert.equal(triple.getLyricItems().length, 3);
+
+    // 两行内容相同不当作译文；纯文本歌词没有时间轴，也不按时间归并
+    const repeated = new LyricParser('[00:01.00]Same\n[00:01.00]Same');
+    assert.equal(repeated.hasTranslation, false);
+    assert.equal(repeated.getLyricItems().length, 2);
+    const plain = new LyricParser('plain\nlines');
+    assert.equal(plain.hasTranslation, false);
+    assert.equal(plain.getLyricItems().length, 2);
+});
+
+test('译文按容差配对、纯文本译文按行序对应，未匹配时不标记有翻译', () => {
+    const near = new LyricParser('[00:01.00]Hello\n[00:05.00]World', {
+        translation: '[00:01.10]你好\n[00:05.20]世界',
+    });
+    assert.equal(near.hasTranslation, true);
+    assert.equal(near.getLyricItems()[0].translation, '你好');
+    assert.equal(near.getLyricItems()[1].translation, '世界');
+
+    const far = new LyricParser('[00:01.00]Hello\n[00:05.00]World', {
+        translation: '[00:09.00]你好',
+    });
+    assert.equal(far.hasTranslation, false);
+    assert.equal(far.getLyricItems()[0].translation, '');
+
+    const untimed = new LyricParser('[00:01.00]Hello\n[00:05.00]World', {
+        translation: '你好\n世界',
+    });
+    assert.equal(untimed.hasTranslation, true);
+    assert.equal(untimed.getLyricItems()[0].translation, '你好');
+    assert.equal(untimed.getLyricItems()[1].translation, '世界');
+});
+
 test('YRC：逐字时间转毫秒 AMLL 行，同时保留秒级旧 item', () => {
     const parser = new LyricParser('', {
         lyricSource: {

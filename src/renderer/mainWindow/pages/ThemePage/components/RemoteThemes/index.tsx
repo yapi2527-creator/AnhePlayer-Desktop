@@ -170,6 +170,42 @@ const curatedThemes: ThemeMarketViewModel[] = [
         },
         previewUrl: buildFileUrl('theme-store/curated/hype-wave/thumb.svg'),
     },
+    {
+        kind: 'curated',
+        key: 'curated:salt-ui-light',
+        installKey: 'curated:salt-ui-light',
+        item: {
+            id: 'salt-ui-light',
+            name: 'SaltUI-浅色',
+            author: 'raclen',
+            authorUrl: 'https://github.com/raclen',
+            description:
+                '灵感源自 Moriafly SaltUI 的极简浅色主题，柔和冷灰画布、半透明纯白分组卡片与经典蓝色强调色',
+            version: '1.0.0',
+            tags: ['SaltUI', '浅色', '极简'],
+            sourcePath: buildResPath('theme-store/curated/salt-ui-light'),
+            isNew: true,
+        },
+        previewUrl: buildFileUrl('theme-store/curated/salt-ui-light/thumb.svg'),
+    },
+    {
+        kind: 'curated',
+        key: 'curated:salt-ui-dark',
+        installKey: 'curated:salt-ui-dark',
+        item: {
+            id: 'salt-ui-dark',
+            name: 'SaltUI-深色',
+            author: 'raclen',
+            authorUrl: 'https://github.com/raclen',
+            description:
+                '灵感源自 Moriafly SaltUI 的极简深色主题，沉稳中性炭灰底色、细腻半透明卡片层次与明快天蓝强调色',
+            version: '1.0.0',
+            tags: ['SaltUI', '深色', '极简'],
+            sourcePath: buildResPath('theme-store/curated/salt-ui-dark'),
+            isNew: true,
+        },
+        previewUrl: buildFileUrl('theme-store/curated/salt-ui-dark/thumb.svg'),
+    },
 ];
 
 /**
@@ -318,9 +354,10 @@ export default function RemoteThemes() {
         [installedPacks, t],
     );
 
-    const handleInstall = useCallback((vm: ThemeMarketViewModel) => doInstall(vm, true), [
-        doInstall,
-    ]);
+    const handleInstall = useCallback(
+        (vm: ThemeMarketViewModel) => doInstall(vm, true),
+        [doInstall],
+    );
 
     const handleSecondaryAction = useCallback(
         (vm: ThemeMarketViewModel) => doInstall(vm, false),
@@ -434,7 +471,9 @@ export default function RemoteThemes() {
                                         }
                                     }}
                                 >
-                                    {installed && !hasUpdate ? t('theme.use_theme') : secondaryLabel}
+                                    {installed && !hasUpdate
+                                        ? t('theme.use_theme')
+                                        : secondaryLabel}
                                 </Button>
                             }
                             onClick={() => {

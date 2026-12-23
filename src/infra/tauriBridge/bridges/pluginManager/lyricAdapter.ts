@@ -445,25 +445,27 @@ export async function getLyricAdapterWeb(
         };
     }
 
-    // ─── Step 4: 调用插件 getLyric ───
-    try {
-        const lrcSource = await deps.callPluginMethod({
-            platform: musicItem.platform,
-            method: 'getLyric',
-            args: [musicItem],
-        });
+    // ─── Step 4: 调用插件 getLyric（音乐服务器无同名插件，直接跳到后续兜底） ───
+    if (!musicItem.platform.startsWith('subsonic:')) {
+        try {
+            const lrcSource = await deps.callPluginMethod({
+                platform: musicItem.platform,
+                method: 'getLyric',
+                args: [musicItem],
+            });
 
-        // rich-only（只有 ttml / yrc / qrc / krc / lines）也视为有效歌词源
-        const pluginSource = toLyricSource(lrcSource);
-        if (pluginSource) return pluginSource;
+            // rich-only（只有 ttml / yrc / qrc / krc / lines）也视为有效歌词源
+            const pluginSource = toLyricSource(lrcSource);
+            if (pluginSource) return pluginSource;
 
-        // 插件没有给出正文时，保留 URL / 翻译 / 音译供后续步骤使用
-        const pluginFields = pickLyricSource(lrcSource);
-        lrcUrl = readLyricString(lrcSource, 'lrc') || lrcUrl;
-        translation = pluginFields.translation;
-        romanization = pluginFields.romanization;
-    } catch {
-        // 插件获取歌词失败，继续下一步
+            // 插件没有给出正文时，保留 URL / 翻译 / 音译供后续步骤使用
+            const pluginFields = pickLyricSource(lrcSource);
+            lrcUrl = readLyricString(lrcSource, 'lrc') || lrcUrl;
+            translation = pluginFields.translation;
+            romanization = pluginFields.romanization;
+        } catch {
+            // 插件获取歌词失败，继续下一步
+        }
     }
 
     // ─── Step 5: 通过 lrcUrl 远程获取 ───

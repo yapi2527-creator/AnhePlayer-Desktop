@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getPlatformLabel } from '@common/platformLabel';
 import { Search } from 'lucide-react';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Input } from '@renderer/mainWindow/components/ui/Input';
@@ -111,7 +112,11 @@ export default function SearchLyricModal({
     const searchIdRef = useRef(0);
 
     const tabItems = useMemo(
-        () => plugins.map((p) => ({ key: p.hash, label: p.platform })),
+        () =>
+            plugins.map((p) => ({
+                key: p.hash,
+                label: getPlatformLabel(p.lxSourceKey || p.platform),
+            })),
         [plugins],
     );
 

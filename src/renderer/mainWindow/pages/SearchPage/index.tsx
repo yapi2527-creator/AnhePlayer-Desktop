@@ -12,8 +12,9 @@
  * 状态全部由 jotai store 管理，方便未来前进/后退恢复。
  */
 
-import { useEffect, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getPlatformLabel } from '@common/platformLabel';
 import { useParams } from 'react-router';
 import { useAtomValue, useSetAtom } from 'jotai/react';
 import { useSortedSearchablePlugins } from '@infra/pluginManager/renderer/hooks';
@@ -30,11 +31,13 @@ import {
     type SearchMediaType,
     searchQueryAtom,
     searchResultsAtom,
+    searchScrollTopAtom,
     activeMediaTypeAtom,
     activePluginPerTypeAtom,
-    resetSearchResults,
+    resetSearchForQuery,
     store,
 } from './store';
+import { resolveSearchScrollContainer, restoreSearchScrollPosition } from './scroll';
 import { useSearch } from './useSearch';
 import './index.scss';
 
@@ -56,25 +59,79 @@ export default function SearchPage() {
 
     const activeType = useAtomValue(activeMediaTypeAtom);
     const pluginPerType = useAtomValue(activePluginPerTypeAtom);
+    const results = useAtomValue(searchResultsAtom);
     const setActiveType = useSetAtom(activeMediaTypeAtom);
     const setPluginPerType = useSetAtom(activePluginPerTypeAtom);
 
     const { search } = useSearch();
-    const prevQueryRef = useRef('');
+    const rootRef = useRef<HTMLDivElement>(null);
+    const queryRef = useRef(query);
+    queryRef.current = query;
 
-    // ── query 变化 → 重置状态 & 触发首次搜索 ──
+    // 内存快照中的关键词与路由一致时可立即复用；新关键词等待 layout effect 重置后再搜索
+    const [readyQuery, setReadyQuery] = useState<string | null>(() =>
+        query && store.get(searchQueryAtom) === query ? query : null,
+    );
+
+    // 滚动恢复状态机：StrictMode 重跑 effect 时可安全重启，用户主动切 Tab/来源后不再误恢复
+    const restoreStateRef = useRef<'idle' | 'restoring' | 'done'>('idle');
+    const cancelRestoreRef = useRef<(() => void) | null>(null);
+    const isRestoringScrollRef = useRef(false);
+
+    const cancelPendingScrollRestore = useCallback(() => {
+        cancelRestoreRef.current?.();
+        cancelRestoreRef.current = null;
+        isRestoringScrollRef.current = false;
+        restoreStateRef.current = 'done';
+    }, []);
+
+    // ── query 变化：同关键词返回复用快照，新关键词重置快照与滚动位置 ──
+    useLayoutEffect(() => {
+        if (!query) {
+            setReadyQuery(null);
+            return;
+        }
+
+        if (store.get(searchQueryAtom) !== query) {
+            // 新关键词：作废旧快照与迟到请求，回到音乐 Tab 并从顶部开始
+            cancelPendingScrollRestore();
+            resetSearchForQuery(query);
+            const container = resolveSearchScrollContainer(rootRef.current);
+            if (container) container.scrollTop = 0;
+        }
+
+        setReadyQuery(query);
+    }, [query, cancelPendingScrollRestore]);
+
+    // ── 滚动位置持久化：监听主内容容器并写入内存快照（不写入 URL） ──
     useEffect(() => {
-        if (!query || query === prevQueryRef.current) return;
-        prevQueryRef.current = query;
+        const container = resolveSearchScrollContainer(rootRef.current);
+        if (!container) return;
 
-        // 重置结果
-        resetSearchResults();
-        store.set(searchQueryAtom, query);
+        const handleScroll = () => {
+            if (isRestoringScrollRef.current) return;
+            if (store.get(searchQueryAtom) !== queryRef.current) return;
+            const nextScrollTop = Math.max(0, container.scrollTop);
+            if (store.get(searchScrollTopAtom) !== nextScrollTop) {
+                store.set(searchScrollTopAtom, nextScrollTop);
+            }
+        };
 
-        // 重置 activeType 到 music — 使用 React setter 确保同一渲染周期可见
-        setActiveType('music');
-        // 不重置 pluginPerType — 保留用户之前选择的插件偏好
-    }, [query, setActiveType]);
+        container.addEventListener('scroll', handleScroll, { passive: true });
+        return () => container.removeEventListener('scroll', handleScroll);
+    }, []);
+
+    // 点击结果卡片前同步抓取精确滚动位置（scroll 事件可能尚未派发）
+    const handleResultClickCapture = useCallback(() => {
+        if (isRestoringScrollRef.current) return;
+        if (store.get(searchQueryAtom) !== queryRef.current) return;
+        const container = resolveSearchScrollContainer(rootRef.current);
+        if (!container) return;
+        const nextScrollTop = Math.max(0, container.scrollTop);
+        if (store.get(searchScrollTopAtom) !== nextScrollTop) {
+            store.set(searchScrollTopAtom, nextScrollTop);
+        }
+    }, []);
 
     // ── 当前 type 下可用的插件列表 ──
     const availablePlugins = useSortedSearchablePlugins(activeType);
@@ -93,7 +150,7 @@ export default function SearchPage() {
     // ── 自动触发搜索（当 query/type/plugin 变化时） ──
     // 有意不依赖 results：通过 store.get 读取最新快照避免无限循环。
     useEffect(() => {
-        if (!query || !activePluginHash) return;
+        if (!query || readyQuery !== query || !activePluginHash) return;
 
         // 避免重复发起：用 store.get 取最新快照（不依赖渲染周期的 results）
         const currentResults = store.get(searchResultsAtom);
@@ -108,25 +165,74 @@ export default function SearchPage() {
         }
 
         search(query, activeType, activePluginHash);
-    }, [query, activeType, activePluginHash, search]);
+    }, [readyQuery, query, activeType, activePluginHash, search]);
+
+    // ── 从详情返回后恢复滚动位置 ──
+    const resultDataLength = results[activeType]?.[activePluginHash]?.data.length ?? 0;
+    useEffect(() => {
+        if (!query || readyQuery !== query) return;
+        if (restoreStateRef.current !== 'idle') return;
+
+        const container = resolveSearchScrollContainer(rootRef.current);
+        if (!container) {
+            restoreStateRef.current = 'done';
+            return;
+        }
+
+        const target = store.get(searchScrollTopAtom);
+        if (target <= 0) {
+            container.scrollTop = 0;
+            restoreStateRef.current = 'done';
+            return;
+        }
+
+        // 数据尚未渲染时先等待，避免虚拟列表高度不足导致滚动被夹到 0
+        if (resultDataLength <= 0) return;
+
+        restoreStateRef.current = 'restoring';
+        isRestoringScrollRef.current = true;
+        const cancel = restoreSearchScrollPosition(container, target, () => {
+            restoreStateRef.current = 'done';
+            cancelRestoreRef.current = null;
+            isRestoringScrollRef.current = false;
+            if (store.get(searchQueryAtom) === query) {
+                const actualScrollTop = Math.max(0, container.scrollTop);
+                if (store.get(searchScrollTopAtom) !== actualScrollTop) {
+                    store.set(searchScrollTopAtom, actualScrollTop);
+                }
+            }
+        });
+        cancelRestoreRef.current = cancel;
+
+        return () => {
+            cancel();
+            if (cancelRestoreRef.current === cancel) cancelRestoreRef.current = null;
+            isRestoringScrollRef.current = false;
+            if (restoreStateRef.current !== 'done') {
+                restoreStateRef.current = 'idle';
+            }
+        };
+    }, [readyQuery, query, activeType, activePluginHash, resultDataLength]);
 
     // ── 切换 Tab ──
     const handleTabChange = useCallback(
         (key: string) => {
+            cancelPendingScrollRestore();
             setActiveType(key as SearchMediaType);
         },
-        [setActiveType],
+        [cancelPendingScrollRestore, setActiveType],
     );
 
     // ── 切换插件 ──
     const handlePluginChange = useCallback(
         (hash: string) => {
+            cancelPendingScrollRestore();
             setPluginPerType((prev) => ({
                 ...prev,
                 [activeType]: hash,
             }));
         },
-        [activeType, setPluginPerType],
+        [activeType, cancelPendingScrollRestore, setPluginPerType],
     );
 
     // ── 渲染 ──
@@ -142,7 +248,7 @@ export default function SearchPage() {
     );
 
     return (
-        <div className="p-search">
+        <div className="p-search" ref={rootRef} onClickCapture={handleResultClickCapture}>
             {/* 标题 */}
             <div className="p-search__header">
                 <h2 className="p-search__title">
@@ -159,7 +265,7 @@ export default function SearchPage() {
                         {availablePlugins.map((plugin) => (
                             <Chip
                                 key={plugin.hash}
-                                label={plugin.platform}
+                                label={getPlatformLabel(plugin.lxSourceKey || plugin.platform)}
                                 active={plugin.hash === activePluginHash}
                                 onClick={() => handlePluginChange(plugin.hash)}
                             />

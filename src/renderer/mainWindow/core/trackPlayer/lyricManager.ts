@@ -9,10 +9,16 @@ import { compositeKey } from '@common/mediaKey';
 import pluginManager from '@infra/pluginManager/renderer';
 import mediaMeta from '@infra/mediaMeta/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
+import kugouConcept from '@infra/kugouAccount/renderer';
+import { KUGOU_CONCEPT_SOURCE } from '@infra/kugouAccount/common/types';
+import subsonic, { parseSubsonicPlatform } from '@infra/subsonic/renderer';
 import { store, currentLyricAtom, progressAtom, associatedLyricAtom } from './store';
 
 /** 歌词偏移写入 mediaMeta 的防抖延迟（ms） */
 const OFFSET_PERSIST_DELAY = 500;
+/** 预加载歌词缓存时长（ms）与上限条数 */
+const PREFETCH_LYRIC_TTL_MS = 60_000;
+const PREFETCH_LYRIC_MAX = 4;
 
 class LyricManager {
     private parser: LyricParser | null = null;
@@ -24,6 +30,40 @@ class LyricManager {
     private userOffset = 0;
     /** 防抖写入 mediaMeta 的定时器 */
     private persistTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+    /** 下一首预加载歌词缓存，切歌时直接复用 */
+    private prefetchedLyrics = new Map<
+        string,
+        { source: ILyric.ILyricSource; expiresAt: number }
+    >();
+    /** 正在预加载中的歌词请求，避免切歌时重复发起 */
+    private prefetchedPending = new Map<string, Promise<ILyric.ILyricSource | null>>();
+
+    /** 预加载下一首歌词（仅写入短期内存缓存，不影响当前播放状态） */
+    async prefetchLyric(musicItem: IMusic.IMusicItem): Promise<void> {
+        const key = compositeKey(musicItem.platform, musicItem.id);
+        const now = Date.now();
+        const cached = this.prefetchedLyrics.get(key);
+        if (cached && cached.expiresAt > now) return;
+        if (this.prefetchedPending.has(key)) return;
+
+        const request = (async () => {
+            try {
+                const meta = await mediaMeta.getMeta(musicItem.platform, String(musicItem.id));
+                const source = await this.resolveLyricSource(musicItem, meta);
+                if (this.hasLyricSource(source)) {
+                    this.cachePrefetchedLyric(key, source);
+                    return source;
+                }
+                return null;
+            } catch {
+                return null;
+            } finally {
+                this.prefetchedPending.delete(key);
+            }
+        })();
+        this.prefetchedPending.set(key, request);
+        await request;
+    }
 
     /** 获取并解析歌词 */
     async fetchLyric(musicItem: IMusic.IMusicItem): Promise<void> {
@@ -40,18 +80,18 @@ class LyricManager {
         store.set(associatedLyricAtom, meta?.associatedLyric?.musicItem ?? null);
 
         try {
-            let lyricSource = await pluginManager.adapters.getLyric(musicItem);
-
-            // 若插件未获取到歌词且属于网易云平台，尝试从网易云接口获取官方歌词
-            if (!this.hasLyricSource(lyricSource) && musicItem.platform === 'wy') {
-                try {
-                    const officialLyric = await neteaseAccount.getLyric(String(musicItem.id));
-                    if (officialLyric?.rawLrc || officialLyric?.yrc) {
-                        lyricSource = officialLyric;
-                    }
-                } catch {
-                    // ignore
+            let lyricSource = this.consumePrefetchedLyric(key);
+            if (!lyricSource) {
+                const pending = this.prefetchedPending.get(key);
+                if (pending) {
+                    lyricSource = await pending;
+                    if (this.currentMusicKey !== key) return;
+                    // 若刚刚预加载完成写入缓存，同步消费避免重复滞留
+                    this.prefetchedLyrics.delete(key);
                 }
+            }
+            if (!lyricSource) {
+                lyricSource = await this.resolveLyricSource(musicItem, meta);
             }
 
             // 切歌了，丢弃旧结果
@@ -83,6 +123,69 @@ class LyricManager {
         }
     }
 
+    private async resolveLyricSource(
+        musicItem: IMusic.IMusicItem,
+        meta: Awaited<ReturnType<typeof mediaMeta.getMeta>>,
+    ): Promise<ILyric.ILyricSource | null> {
+        let lyricSource: ILyric.ILyricSource | null = null;
+        const subsonicAccountId = parseSubsonicPlatform(musicItem.platform);
+        const hasManualAssociatedLyric =
+            !!meta?.associatedLyric && meta.associatedLyric.source !== 'auto';
+        if (subsonicAccountId && !hasManualAssociatedLyric) {
+            try {
+                const rawLrc = await subsonic.lyrics(subsonicAccountId, String(musicItem.id));
+                if (rawLrc) lyricSource = { rawLrc } as ILyric.ILyricSource;
+            } catch {
+                // 服务器歌词不可用时继续尝试手动关联或自动匹配歌词
+            }
+        }
+        if (!lyricSource && musicItem.platform === KUGOU_CONCEPT_SOURCE) {
+            try {
+                const rawLrc = await kugouConcept.resolveLyrics(musicItem);
+                if (rawLrc) lyricSource = { rawLrc } as ILyric.ILyricSource;
+            } catch {
+                // 酷狗歌词失败时继续尝试本平台插件兜底。
+            }
+        }
+        if (!lyricSource) {
+            lyricSource = await pluginManager.adapters.getLyric(musicItem);
+        }
+
+        // 若插件未获取到歌词且属于网易云平台，尝试从网易云接口获取官方歌词
+        if (!this.hasLyricSource(lyricSource) && musicItem.platform === 'wy') {
+            try {
+                const officialLyric = await neteaseAccount.getLyric(String(musicItem.id));
+                if (officialLyric?.rawLrc || officialLyric?.yrc) {
+                    lyricSource = officialLyric;
+                }
+            } catch {
+                // ignore
+            }
+        }
+        return lyricSource;
+    }
+
+    private cachePrefetchedLyric(key: string, source: ILyric.ILyricSource): void {
+        const now = Date.now();
+        for (const [k, entry] of this.prefetchedLyrics) {
+            if (entry.expiresAt <= now) this.prefetchedLyrics.delete(k);
+        }
+        this.prefetchedLyrics.delete(key);
+        this.prefetchedLyrics.set(key, { source, expiresAt: now + PREFETCH_LYRIC_TTL_MS });
+        while (this.prefetchedLyrics.size > PREFETCH_LYRIC_MAX) {
+            const oldestKey = this.prefetchedLyrics.keys().next().value;
+            if (oldestKey === undefined) break;
+            this.prefetchedLyrics.delete(oldestKey);
+        }
+    }
+
+    private consumePrefetchedLyric(key: string): ILyric.ILyricSource | null {
+        const cached = this.prefetchedLyrics.get(key);
+        if (!cached) return null;
+        this.prefetchedLyrics.delete(key);
+        return cached.expiresAt > Date.now() ? cached.source : null;
+    }
+
     /** 根据播放进度更新当前歌词行 */
     updatePosition(currentTime: number): void {
         if (!this.parser) return;
@@ -106,6 +209,7 @@ class LyricManager {
         this.currentMusicId = null;
         this.userOffset = 0;
         clearTimeout(this.persistTimer);
+        this.prefetchedLyrics.clear();
         store.set(currentLyricAtom, null);
         store.set(associatedLyricAtom, null);
     }
@@ -140,9 +244,10 @@ class LyricManager {
 
     /** 强制重新加载当前歌曲歌词（用于关联/取消关联歌词后刷新） */
     async refreshLyric(musicItem: IMusic.IMusicItem): Promise<void> {
-        // 清除当前歌词状态，让 fetchLyric 重新加载
+        // 清除当前与预加载缓存，让 fetchLyric 强制重新加载
         this.parser = null;
         this.currentMusicKey = null;
+        this.prefetchedLyrics.delete(compositeKey(musicItem.platform, musicItem.id));
         store.set(currentLyricAtom, null);
         await this.fetchLyric(musicItem);
     }

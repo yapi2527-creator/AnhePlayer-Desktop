@@ -127,7 +127,9 @@ pub(super) fn request_upstream(
         if hop_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(UpstreamError::RedirectTimeout);
         }
-        let mut builder = make_client();
+        // 取流 URL 可能携带服务器认证参数，重定向时不能自动把原地址生成 Referer。
+        // 脚本显式传入的请求头仍沿用既有行为。
+        let mut builder = make_client().referer(false);
         if matches!(route, UpstreamRoute::Plugin) {
             // 插件音源保留原有局域网和重定向行为。
             builder = builder.redirect(Policy::limited(10));
@@ -237,6 +239,62 @@ mod tests {
                     .with_header(tiny_http::Header::from_bytes("Location", location).unwrap()),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn plugin_redirects_do_not_generate_referer_from_authenticated_urls() {
+        for query in [
+            "apiKey=fixture-key",
+            "u=fixture-user&t=fixture-token&s=fixture-salt",
+        ] {
+            let url = Url::parse(&format!("http://1.1.1.1/rest/stream?{query}")).unwrap();
+            let (proxy, server) = mock_http_proxy(2, |hop, request| {
+                assert!(!request
+                    .headers()
+                    .iter()
+                    .any(|header| header.field.equiv("Referer")));
+                assert!(request.headers().iter().any(|header| {
+                    header.field.equiv("Range") && header.value.as_str() == "bytes=10-"
+                }));
+                if hop == 0 {
+                    reply_redirect(request, 302, "http://9.9.9.9/audio");
+                } else {
+                    request.respond(tiny_http::Response::empty(206)).unwrap();
+                }
+            });
+            let mut headers = HeaderMap::new();
+            headers.insert(RANGE, HeaderValue::from_static("bytes=10-"));
+            let response = request_upstream(url, headers, UpstreamRoute::Plugin, || {
+                client_through(&proxy)
+            })
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn plugin_keeps_explicit_script_referer() {
+        let (proxy, server) = mock_http_proxy(1, |_, request| {
+            assert!(request.headers().iter().any(|header| {
+                header.field.equiv("Referer") && header.value.as_str() == "https://music.example/"
+            }));
+            request.respond(tiny_http::Response::empty(200)).unwrap();
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "referer",
+            HeaderValue::from_static("https://music.example/"),
+        );
+        let response = request_upstream(
+            Url::parse("http://1.1.1.1/audio").unwrap(),
+            headers,
+            UpstreamRoute::Plugin,
+            || client_through(&proxy),
+        )
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        server.join().unwrap();
     }
 
     #[test]

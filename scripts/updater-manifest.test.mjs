@@ -281,7 +281,8 @@ test('标签构建与公开仅允许新库，旧库只允许手动验证构建',
     assert.equal(condition('build-linux-macos'), releaseCondition);
     assert.equal(condition('publish'), releaseCondition);
     assert.ok(workflow.includes('path: latest-legacy.json'));
-    assert.ok(workflow.includes('--draft=false --latest'));
+    assert.ok(workflow.includes('releaseDraft: true'));
+    assert.ok(!workflow.includes('--draft=false'));
 });
 
 test('缺少签名产物时给出明确错误', () => {
