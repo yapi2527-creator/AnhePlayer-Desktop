@@ -4,7 +4,7 @@
 
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useMatch } from 'react-router';
+import { useNavigate, useMatch, useLocation } from 'react-router';
 import { ChevronLeft, ChevronRight, Search, Minus, X } from 'lucide-react';
 import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
@@ -50,23 +50,27 @@ export default function TopBar() {
     }, [isPanelOpen]);
 
     // ── 导航状态 ──
+    // WebKit 无 Navigation API，改用 react-router 写入 history.state 的 idx
+    const location = useLocation();
+    const maxIdxRef = useRef(0);
     const [canGoBack, setCanGoBack] = useState(false);
     const [canGoForward, setCanGoForward] = useState(false);
 
     useEffect(() => {
-        if (typeof navigation === 'undefined') return;
+        const idx = (window.history.state?.idx as number | undefined) ?? 0;
+        if (idx > maxIdxRef.current) maxIdxRef.current = idx;
+        setCanGoBack(idx > 0);
+        setCanGoForward(idx < maxIdxRef.current);
+    }, [location.key]);
 
-        const update = () => {
-            setCanGoBack(navigation.canGoBack);
-            setCanGoForward(navigation.canGoForward);
-        };
-        update();
+    const goBack = useCallback(() => {
+        if (((window.history.state?.idx as number | undefined) ?? 0) > 0) navigate(-1);
+    }, [navigate]);
 
-        navigation.addEventListener('navigatesuccess', update);
-        return () => {
-            navigation.removeEventListener('navigatesuccess', update);
-        };
-    }, []);
+    const goForward = useCallback(() => {
+        const idx = (window.history.state?.idx as number | undefined) ?? 0;
+        if (idx < maxIdxRef.current) navigate(1);
+    }, [navigate]);
 
     // ── 提交搜索 ──
     const commitSearch = useCallback(
@@ -165,7 +169,7 @@ export default function TopBar() {
                     type="button"
                     title={t('app.nav_back')}
                     disabled={!canGoBack}
-                    onClick={() => navigation.back()}
+                    onClick={goBack}
                 >
                     <ChevronLeft size={16} />
                 </button>
@@ -174,7 +178,7 @@ export default function TopBar() {
                     type="button"
                     title={t('app.nav_forward')}
                     disabled={!canGoForward}
-                    onClick={() => navigation.forward()}
+                    onClick={goForward}
                 >
                     <ChevronRight size={16} />
                 </button>
