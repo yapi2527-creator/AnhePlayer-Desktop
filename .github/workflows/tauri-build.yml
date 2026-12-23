@@ -10,7 +10,7 @@ on:
 jobs:
     build-tauri:
         # 旧库只允许手动验证构建，兼容过渡 Release 使用新库已签名产物，不重复构建。
-        if: github.event_name == 'workflow_dispatch' || github.repository == 'raclen/AnhePlayer-Desktop'
+        if: github.event_name == 'workflow_dispatch' || github.repository == 'yapi2527-creator/AnhePlayer-Desktop'
         permissions:
             contents: write
         strategy:
@@ -188,7 +188,7 @@ jobs:
                   if-no-files-found: error
 
     build-linux-macos:
-        if: github.repository == 'raclen/AnhePlayer-Desktop' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.repository == 'yapi2527-creator/AnhePlayer-Desktop' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         permissions:
             contents: read
         uses: ./.github/workflows/tauri-desktop-preview.yml
@@ -199,7 +199,7 @@ jobs:
             updater-password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
     publish:
-        if: github.repository == 'raclen/AnhePlayer-Desktop' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.repository == 'yapi2527-creator/AnhePlayer-Desktop' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         needs: [build-tauri, build-linux-macos]
         permissions:
             contents: write

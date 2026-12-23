@@ -1,12 +1,12 @@
 /**
  * 桌面端更新清单的共享纯函数（不读写文件、不调用 minisign、不访问网络）。
  *
- * 过渡期新主库 raclen/AnhePlayer-Desktop 与旧兼容库 raclen/AnhePlayer
+ * 过渡期新主库 yapi2527-creator/AnhePlayer-Desktop 与旧兼容库 raclen/AnhePlayer
  * 共用同一批原签名产物；旧客户端的 updater 只信任指向旧库的下载 URL，
  * 因此必须基于同一份签名数据生成两份除 URL 目标外完全一致的清单。
  */
 
-export const MAIN_REPOSITORY = 'raclen/AnhePlayer-Desktop';
+export const MAIN_REPOSITORY = 'yapi2527-creator/AnhePlayer-Desktop';
 export const LEGACY_REPOSITORY = 'raclen/AnhePlayer';
 export const SUPPORTED_REPOSITORIES = Object.freeze([MAIN_REPOSITORY, LEGACY_REPOSITORY]);
 
