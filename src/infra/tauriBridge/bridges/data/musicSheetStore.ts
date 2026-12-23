@@ -1232,6 +1232,52 @@ class MusicSheetStore {
         return { added, skipped };
     }
 
+    /**
+     * 追加恢复：把备份中缺少的歌曲按备份顺序插到已有歌单顶部，原歌曲顺序保持不变。
+     */
+    private prependSheetRelations(
+        data: IMusicSheetData,
+        targetSheetId: string,
+        musicList: IMusic.IMusicItem[],
+    ): number {
+        const relSet = new Set(
+            data.relations.map((relation) =>
+                relKeyOf(relation.sheetId, relation.platform, relation.musicId),
+            ),
+        );
+        const missing: IMusic.IMusicItem[] = [];
+        for (const item of musicList) {
+            const key = relKeyOf(targetSheetId, item.platform, String(item.id));
+            if (relSet.has(key)) continue;
+            relSet.add(key);
+            missing.push(item);
+        }
+        if (!missing.length) return musicList.length;
+
+        let minOrder = 0;
+        let hasRel = false;
+        for (const relation of data.relations) {
+            if (relation.sheetId === targetSheetId && (!hasRel || relation.sortOrder < minOrder)) {
+                minOrder = relation.sortOrder;
+                hasRel = true;
+            }
+        }
+        const startOrder = minOrder - missing.length;
+        const now = Date.now();
+        for (let i = 0; i < missing.length; i++) {
+            const item = missing[i];
+            this.toStoredItem(data, item);
+            data.relations.push({
+                sheetId: targetSheetId,
+                platform: item.platform,
+                musicId: String(item.id),
+                sortOrder: startOrder + i,
+                addedAt: now,
+            });
+        }
+        return musicList.length;
+    }
+
     private appendSheetRelations(
         data: IMusicSheetData,
         targetSheetId: string,
@@ -1309,13 +1355,26 @@ class MusicSheetStore {
                     onProgress(index + 1, eligible.length, sheet.title);
                     await new Promise((resolve) => setTimeout(resolve, 0));
                 }
-                const id = this.resolveImportSheetId(
-                    next,
-                    sheet,
-                    overwrite,
-                    preserveOrder ? index : 0,
-                );
-                songsCount += this.appendSheetRelations(next, id, sheet.musicList);
+                if (overwrite) {
+                    const id = this.resolveImportSheetId(
+                        next,
+                        sheet,
+                        true,
+                        preserveOrder ? index : 0,
+                    );
+                    songsCount += this.appendSheetRelations(next, id, sheet.musicList);
+                } else {
+                    const existing = next.sheets.find(
+                        (candidate) =>
+                            candidate.id === sheet.id &&
+                            (candidate.id === DEFAULT_FAVORITE_SHEET_ID ||
+                                candidate.type !== 'system'),
+                    );
+                    const id = existing
+                        ? existing.id
+                        : this.resolveImportSheetId(next, sheet, true, 0);
+                    songsCount += this.prependSheetRelations(next, id, sheet.musicList);
+                }
             }
 
             await this.file.replaceData(next);
